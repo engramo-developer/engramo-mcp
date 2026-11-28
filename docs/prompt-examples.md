@@ -13,7 +13,8 @@ so it doesn't use your EngrAmo plan's AI quotas. Card audio uses your own Gemini
 - [Check your setup](#1-check-your-setup)
 - [Create decks](#create-decks): [language deck with audio](#2-language-deck-with-audio-cover-and-styling) ·
   [from your notes or an article](#3-turn-notes-an-article-or-a-transcript-into-cards) ·
-  [any subject](#4-any-subject-exam-terms-and-definitions) · [quick prompt picker](#5-quick-deck-with-the-create_language_deck-prompt)
+  [any subject](#4-any-subject-exam-terms-and-definitions) · [quick prompt picker](#5-quick-deck-with-the-create_language_deck-prompt) ·
+  [from a YouTube video](#5a-clip-cards-from-a-youtube-video)
 - [Improve decks](#improve-decks): [add cards](#6-add-more-cards-to-a-deck) ·
   [add audio](#7-add-audio-to-a-deck-you-already-have) · [restyle and fix](#8-restyle-or-fix-cards) ·
   [your own recordings](#9-attach-your-own-recordings)
@@ -96,6 +97,21 @@ topic="ordering coffee", source_lang="Spanish", target_lang="English", count=8
 
 You get cards with 1-4 highlighted dictionary words, a translated back and one style across the deck.
 Add `catalog_id="<uuid>"` to put the cards into a catalog you already have.
+
+### 5a. Clip cards from a YouTube video
+
+Each card plays its own short clip of the video, with a translated back and a dictionary.
+
+```text
+Make an EngrAmo deck from https://youtu.be/<id>. The video is in Spanish; translate it into English.
+Show me the numbered clips first and let me pick the ones to keep.
+```
+
+Tools: `parse_youtube_captions` → `generate_youtube_catalog` (or the `create_youtube_deck` prompt).
+Assistants that can watch YouTube (e.g. Gemini) write the captions themselves; with others, paste the
+video's transcript (YouTube's **Show transcript**) or an `.srt` file. More prompts in four languages:
+[English](setup/en/youtube.md) · [Español](setup/es/youtube.md) · [Українська](setup/uk/youtube.md) ·
+[Русский](setup/ru/youtube.md).
 
 ## Improve decks
 
