@@ -504,11 +504,17 @@ fn splits_at_a_comma_cue_boundary() {
         words(4, "b"),
         format!("{}.", words(4, "c")),
     );
-    let r = seg(&srt(&[
-        ("00:00:00,000", "00:00:08,000", &a),
-        ("00:00:08,100", "00:00:16,000", &b),
-        ("00:00:16,100", "00:00:20,000", &c),
-    ]));
+    let r = seg_with(
+        &srt(&[
+            ("00:00:00,000", "00:00:05,500", &a),
+            ("00:00:05,600", "00:00:10,500", &b),
+            ("00:00:10,600", "00:00:14,500", &c),
+        ]),
+        SegmentOptions {
+            max_clip_ms: Some(10000.0),
+            ..Default::default()
+        },
+    );
     assert_eq!(texts(&r), vec!["a0 a1 a2 a3,", "b0 b1 b2 b3 c0 c1 c2 c3."]);
 }
 
@@ -559,23 +565,33 @@ fn splits_a_single_long_cue_at_a_comma_with_time_proportional_to_characters() {
     let r = seg_with(
         &srt(&[(
             "00:00:00,000",
-            "00:00:20,000",
+            "00:00:09,000",
             "aaaa bbbb cccc dddd, eeee ffff gggg hhhh.",
         )]),
-        dur(60000.0),
+        SegmentOptions {
+            max_clip_ms: Some(5000.0),
+            duration_ms: Some(60000.0),
+            ..Default::default()
+        },
     );
     assert_eq!(
         texts(&r),
         vec!["aaaa bbbb cccc dddd,", "eeee ffff gggg hhhh."]
     );
-    assert!(r.segments[0].end_ms > 9500);
-    assert!(r.segments[0].end_ms < 11000);
+    assert!(r.segments[0].end_ms > 4000);
+    assert!(r.segments[0].end_ms < 5500);
 }
 
 #[test]
 fn splits_a_single_long_cue_at_a_word_boundary_without_comma() {
     let t = format!("{}.", words(8, "w"));
-    let r = seg(&srt(&[("00:00:00,000", "00:00:20,000", &t)]));
+    let r = seg_with(
+        &srt(&[("00:00:00,000", "00:00:09,000", &t)]),
+        SegmentOptions {
+            max_clip_ms: Some(5000.0),
+            ..Default::default()
+        },
+    );
     assert_eq!(r.segments.len(), 2);
     assert_eq!(texts(&r).join(" "), "w0 w1 w2 w3 w4 w5 w6 w7.");
 }
@@ -591,14 +607,15 @@ fn leaves_an_unsplittable_word_alone_and_caps_max_clip_at_30s() {
         big.clone(),
     );
     assert_eq!(r.segments.len(), 1);
-    let t = format!("{}.", words(20, "x"));
+    let t = format!("{}.", words(40, "x"));
     let split = seg_with(&srt(&[("00:00:00,000", "00:00:40,000", &t)]), big);
-    assert_eq!(
-        texts(&split),
-        vec![
-            "x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10",
-            "x11 x12 x13 x14 x15 x16 x17 x18 x19."
-        ]
+    assert_eq!(split.segments.len(), 2);
+    assert_eq!(texts(&split).join(" "), t);
+    assert!(
+        split
+            .segments
+            .iter()
+            .all(|s| s.end_ms - s.start_ms <= 30_000)
     );
 }
 
@@ -712,7 +729,11 @@ fn keeps_a_150ms_tail_floor_even_with_no_gap() {
 #[test]
 fn clamps_to_zero_and_to_duration() {
     let r = seg_with(
-        &srt(&[("00:00:00,100", "00:00:09,900", "A sentence near the edges.")]),
+        &srt(&[(
+            "00:00:00,100",
+            "00:00:09,900",
+            "A sentence near the edges of the video is here.",
+        )]),
         dur(10000.0),
     );
     assert_eq!((r.segments[0].start_ms, r.segments[0].end_ms), (0, 10000));
@@ -745,11 +766,11 @@ fn produces_sorted_clips_with_end_after_start() {
 // ── dedupe, cap, warnings ─────────────────────────────────────────────────────
 
 #[test]
-fn removes_duplicates_by_normalised_text_and_warns() {
+fn removes_rolling_double_of_previous_unit_and_warns() {
     let r = seg(&srt(&[
         ("00:00:01,000", "00:00:03,000", "Hola, ¿cómo estás?"),
-        ("00:00:05,000", "00:00:07,000", "Adiós, amigos míos."),
-        ("00:00:09,000", "00:00:11,000", "HOLA cómo estás"),
+        ("00:00:03,500", "00:00:05,500", "HOLA cómo estás"),
+        ("00:00:07,000", "00:00:09,000", "Adiós, amigos míos."),
     ]));
     assert_eq!(texts(&r), vec!["Hola, ¿cómo estás?", "Adiós, amigos míos."]);
     assert_eq!(
@@ -757,6 +778,28 @@ fn removes_duplicates_by_normalised_text_and_warns() {
         vec![0, 1]
     );
     assert_eq!(r.warnings, vec![SegmentWarning::DuplicatesRemoved]);
+}
+
+#[test]
+fn keeps_repeats_that_are_not_the_previous_unit_or_are_far_apart() {
+    let r = seg(&srt(&[
+        ("00:00:01,000", "00:00:03,000", "Hola, ¿cómo estás?"),
+        ("00:00:05,000", "00:00:07,000", "Adiós, amigos míos."),
+        ("00:00:09,000", "00:00:11,000", "HOLA cómo estás."),
+        ("00:00:13,000", "00:00:15,000", "Nos vemos pronto, amigos."),
+        ("00:00:20,000", "00:00:22,000", "HOLA cómo estás."),
+    ]));
+    assert_eq!(
+        texts(&r),
+        vec![
+            "Hola, ¿cómo estás?",
+            "Adiós, amigos míos.",
+            "HOLA cómo estás.",
+            "Nos vemos pronto, amigos.",
+            "HOLA cómo estás."
+        ]
+    );
+    assert!(!r.warnings.contains(&SegmentWarning::DuplicatesRemoved));
 }
 
 #[test]
@@ -1113,5 +1156,169 @@ fn merge_short_is_linear_on_many_tiny_cues() {
         t.elapsed() < std::time::Duration::from_secs(20),
         "segmenting took {:?}",
         t.elapsed()
+    );
+}
+
+// ── real-world song fixture (rolling ladder timings, long instrumental cue) ───
+
+const CUCARACHA: &str = include_str!("fixtures/cucaracha.srt");
+
+fn cucaracha_line() -> SegmentResult {
+    seg_with(
+        CUCARACHA,
+        SegmentOptions {
+            split_by: Some(SplitBy::Line),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn long_cue_is_trimmed_not_cut_into_one_word_clips() {
+    let r = cucaracha_line();
+    assert!(r.warnings.contains(&SegmentWarning::LongCuesTrimmed));
+    assert_eq!(
+        SegmentWarning::LongCuesTrimmed.as_str(),
+        "long_cues_trimmed"
+    );
+    for t in texts(&r) {
+        assert!(
+            !matches!(t, "marihuana" | "que" | "fumar"),
+            "one-word clip {t:?}"
+        );
+    }
+    let c = r
+        .segments
+        .iter()
+        .find(|s| s.text == "marihuana que fumar" && s.start_ms > 70_000 && s.start_ms < 80_000)
+        .expect("clip for the long cue");
+    assert!(c.end_ms <= 83_500, "end {}", c.end_ms);
+}
+
+#[test]
+fn repeated_chorus_lines_are_kept() {
+    let r = cucaracha_line();
+    let has = |needle: &str, lo: i64, hi: i64| {
+        r.segments
+            .iter()
+            .any(|s| s.text == needle && s.start_ms >= lo && s.start_ms <= hi)
+    };
+    assert!(has("marihuana que fumar La cucaracha la", 67_000, 69_000));
+    assert!(has(
+        "cucaracha ya no puede caminar porque no",
+        71_000,
+        73_000
+    ));
+    assert!(has("tiene porque le falta", 75_000, 77_000));
+    assert!(has("marihuana que fumar", 78_000, 79_000));
+    assert!(has("marihuana que fumar La cucaracha la", 148_000, 149_000));
+    assert!(has(
+        "cucaracha ya no puede caminar porque no",
+        151_000,
+        152_500
+    ));
+    assert!(has("tiene porque le falta", 155_500, 157_000));
+    assert!(has("marihuana que fumar", 158_000, 159_500));
+}
+
+#[test]
+fn music_tags_never_appear_in_clips() {
+    let r = cucaracha_line();
+    assert!(texts(&r).iter().all(|t| !t.contains("Música")));
+}
+
+#[test]
+fn unspaced_long_cue_is_not_trimmed() {
+    let r = seg(&srt(&[(
+        "00:00:00,000",
+        "00:00:07,000",
+        "今日はとても良い天気ですね、散歩に行きましょう。",
+    )]));
+    assert!(!r.warnings.contains(&SegmentWarning::LongCuesTrimmed));
+}
+
+#[test]
+fn phrase_spaced_long_cue_is_not_trimmed() {
+    let r = seg(&srt(&[(
+        "00:00:00,000",
+        "00:00:07,000",
+        "今日は とても良い天気ですね 散歩に行きましょう。",
+    )]));
+    assert!(!r.warnings.contains(&SegmentWarning::LongCuesTrimmed));
+}
+
+#[test]
+fn keeps_adjacent_repeat_beyond_duplicate_gap() {
+    let line = SegmentOptions {
+        split_by: Some(SplitBy::Line),
+        ..Default::default()
+    };
+    let r = seg_with(
+        &srt(&[
+            ("00:00:01,000", "00:00:03,000", "Hola, ¿cómo estás?"),
+            ("00:00:05,000", "00:00:07,000", "hola cómo estás"),
+        ]),
+        line,
+    );
+    assert_eq!(r.segments.len(), 2);
+    assert!(!r.warnings.contains(&SegmentWarning::DuplicatesRemoved));
+}
+
+#[test]
+fn duplicate_gap_boundary_is_inclusive() {
+    let line = || SegmentOptions {
+        split_by: Some(SplitBy::Line),
+        ..Default::default()
+    };
+    let at = seg_with(
+        &srt(&[
+            ("00:00:01,000", "00:00:03,000", "Hola, ¿cómo estás?"),
+            ("00:00:04,000", "00:00:06,000", "hola cómo estás"),
+        ]),
+        line(),
+    );
+    assert_eq!(at.segments.len(), 1);
+    assert!(at.warnings.contains(&SegmentWarning::DuplicatesRemoved));
+    let past = seg_with(
+        &srt(&[
+            ("00:00:01,000", "00:00:03,000", "Hola, ¿cómo estás?"),
+            ("00:00:04,001", "00:00:06,001", "hola cómo estás"),
+        ]),
+        line(),
+    );
+    assert_eq!(past.segments.len(), 2);
+    assert!(!past.warnings.contains(&SegmentWarning::DuplicatesRemoved));
+}
+
+#[test]
+fn rolling_triple_compares_against_last_kept_unit() {
+    let r = seg_with(
+        &srt(&[
+            ("00:00:01,000", "00:00:03,000", "Hola, ¿cómo estás?"),
+            ("00:00:03,500", "00:00:05,500", "hola cómo estás"),
+            ("00:00:06,000", "00:00:08,000", "Hola, ¿cómo estás?"),
+        ]),
+        SegmentOptions {
+            split_by: Some(SplitBy::Line),
+            ..Default::default()
+        },
+    );
+    assert_eq!(r.segments.len(), 2);
+    assert!(r.warnings.contains(&SegmentWarning::DuplicatesRemoved));
+}
+
+#[test]
+fn long_cue_budget_boundaries() {
+    let one = |end: &str, text: &str| seg(&srt(&[("00:00:00,000", end, text)]));
+    let w = SegmentWarning::LongCuesTrimmed;
+    assert!(!one("00:00:03,000", "Hola.").warnings.contains(&w));
+    assert!(one("00:00:03,001", "Hola.").warnings.contains(&w));
+    assert!(!one("00:00:04,500", "uno dos tres.").warnings.contains(&w));
+    let t = one("00:00:04,501", "uno dos tres.");
+    assert!(t.warnings.contains(&w));
+    assert!(
+        t.segments[0].end_ms <= 4500 + 400,
+        "end {}",
+        t.segments[0].end_ms
     );
 }

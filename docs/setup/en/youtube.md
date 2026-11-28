@@ -18,6 +18,10 @@ the key words. You learn the phrases from real speech, with the real voice and t
 4. **Deck.** A new private catalog appears in your account, ready to study on <https://study.engramo.app>
    and in the mobile app.
 
+**Tip:** for songs or longer pieces, ask for "one card per sung line" (or "per phrase"): the assistant joins neighbouring clips into one, using the first clip's start and the last clip's end.
+
+**Note:** some AI assistants refuse to work with song lyrics. If yours does, try another assistant, or use a video with speech (an interview, a film scene, a vlog).
+
 Clip times always come from the captions, so a clip plays exactly that line. You can fine-tune a clip's
 start and end later in the web app's card editor.
 

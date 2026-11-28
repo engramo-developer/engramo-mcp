@@ -1,9 +1,10 @@
 //! Caption segmenter: turns SRT, VTT or text copied from YouTube's "Show transcript" panel
 //! into sentence-level clips. Pure, no I/O.
 //!
-//! A faithful port of the web app's `youtube-segmenter.ts` (engram-web-app,
+//! A port of the web app's `youtube-segmenter.ts` (engram-web-app,
 //! `src/app/shared/utils/youtube-segmenter/`) so the MCP tool and the web wizard cut the same
-//! clips. Parsing is hand-written (no regex crate) and bounded so long hostile lines stay linear.
+//! clips; keep the two in parity (long-cue trim, adjacent-only dedupe, speech word count).
+//! Parsing is hand-written (no regex crate) and bounded so long hostile lines stay linear.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -36,6 +37,7 @@ pub enum SegmentWarning {
     TruncatedToMaxClips,
     DuplicatesRemoved,
     InputTruncated,
+    LongCuesTrimmed,
 }
 
 impl SegmentWarning {
@@ -46,6 +48,7 @@ impl SegmentWarning {
             Self::TruncatedToMaxClips => "truncated_to_max_clips",
             Self::DuplicatesRemoved => "duplicates_removed",
             Self::InputTruncated => "input_truncated",
+            Self::LongCuesTrimmed => "long_cues_trimmed",
         }
     }
 }
@@ -114,6 +117,17 @@ const MIN_WORDS: usize = 3;
 const LEAD_MAX_MS: f64 = 300.0;
 const TAIL_MAX_MS: f64 = 400.0;
 const TAIL_MIN_MS: f64 = 150.0;
+/// A spoken cue is assumed to last at most `max(MIN, words * PER_WORD + BASE)`; anything longer
+/// (an instrumental break glued onto the last line) is trimmed.
+const SPEECH_MS_PER_WORD: i64 = 1000;
+const SPEECH_BASE_MS: i64 = 1500;
+const SPEECH_MIN_BUDGET_MS: i64 = 3000;
+/// Chars per "word" for scripts written without spaces (CJK, Thai).
+const SPEECH_CHARS_PER_WORD: usize = 3;
+/// A whitespace-token longer than this (or containing CJK/Thai) is counted by chars.
+const SPEECH_MAX_WORD_CHARS: usize = 10;
+/// A unit repeating the previous kept unit's text within this gap is a rolling-caption double.
+const DUPLICATE_MAX_GAP_MS: i64 = 1000;
 const PANEL_LAST_CUE_MS: i64 = 3000;
 const ASR_PUNCTUATED_MAX_RATIO: f64 = 0.2;
 const ASR_OVERLAP_MIN_RATIO: f64 = 0.5;
@@ -750,6 +764,42 @@ fn clean_cues(raw: &[RawCue]) -> Vec<Cue> {
     out
 }
 
+/// True for Thai, kana and CJK ideographs — scripts written without spaces between words.
+fn is_unspaced_script(c: char) -> bool {
+    matches!(c as u32,
+        0x0E00..=0x0E7F | 0x3040..=0x30FF | 0x3400..=0x9FFF | 0xF900..=0xFAFF)
+}
+
+/// Word count for the speech budget; whitespace tokens longer than `SPEECH_MAX_WORD_CHARS`
+/// or containing an unspaced-script char are counted as `len / SPEECH_CHARS_PER_WORD` (ceil).
+fn speech_words(text: &str) -> usize {
+    text.split(is_ws)
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let len = utf16_len(w);
+            if len <= SPEECH_MAX_WORD_CHARS && !w.chars().any(is_unspaced_script) {
+                1
+            } else {
+                len.div_ceil(SPEECH_CHARS_PER_WORD)
+            }
+        })
+        .sum()
+}
+
+/// Caps each cue's end at `start + budget` (see `SPEECH_*`); returns whether any cue was trimmed.
+fn trim_long_cues(cues: &mut [Cue]) -> bool {
+    let mut trimmed = false;
+    for c in cues {
+        let words = speech_words(&c.text) as i64;
+        let budget = SPEECH_MIN_BUDGET_MS.max(words * SPEECH_MS_PER_WORD + SPEECH_BASE_MS);
+        if c.end_ms - c.start_ms > budget {
+            c.end_ms = c.start_ms + budget;
+            trimmed = true;
+        }
+    }
+    trimmed
+}
+
 /// ASR captions overshoot: a line is spoken until the next one starts.
 fn clamp_overlaps(cues: &[Cue]) -> Vec<Cue> {
     cues.iter()
@@ -1125,12 +1175,15 @@ pub fn segment_captions(input: &str, opts: &SegmentOptions) -> SegmentResult {
     }
     cues.sort_by_key(|c| c.start_ms);
 
-    let cleaned = clean_cues(&cues);
+    let mut cleaned = clean_cues(&cues);
     let split_by = match opts.split_by.unwrap_or(SplitBy::Auto) {
         SplitBy::Auto => detect_split(&cleaned),
         SplitBy::Sentence => Split::Sentence,
         SplitBy::Line => Split::Line,
     };
+    if trim_long_cues(&mut cleaned) {
+        warn(SegmentWarning::LongCuesTrimmed);
+    }
     let clamped = clamp_overlaps(&cleaned);
     let merged: Vec<Unit> = match split_by {
         Split::Line => clamped.into_iter().map(|c| to_unit(vec![c])).collect(),
@@ -1140,17 +1193,28 @@ pub fn segment_captions(input: &str, opts: &SegmentOptions) -> SegmentResult {
         .into_iter()
         .flat_map(|u| split_long(u, max_clip_ms))
         .collect();
-    let mut units: Vec<Unit> = merge_short(split, max_clip_ms)
+    let units: Vec<Unit> = merge_short(split, max_clip_ms)
         .into_iter()
         .filter(|u| u.end_ms > u.start_ms)
         .collect();
 
     let before = units.len();
-    let mut seen: HashSet<String> = HashSet::new();
-    units.retain(|u| {
+    // Only the rolling-caption double (same text as the previous kept unit, overlapping or
+    // within DUPLICATE_MAX_GAP_MS) is dropped; legitimate repeats (song choruses) are kept.
+    let mut kept: Vec<Unit> = Vec::with_capacity(units.len());
+    let mut prev: Option<(String, i64)> = None;
+    for u in units {
         let key = normalise(&u.text);
-        key.is_empty() || seen.insert(key)
-    });
+        let dup = !key.is_empty()
+            && prev
+                .as_ref()
+                .is_some_and(|(k, end)| *k == key && u.start_ms - *end <= DUPLICATE_MAX_GAP_MS);
+        if !dup {
+            prev = Some((key, u.end_ms));
+            kept.push(u);
+        }
+    }
+    let mut units = kept;
     if units.len() < before {
         warn(SegmentWarning::DuplicatesRemoved);
     }

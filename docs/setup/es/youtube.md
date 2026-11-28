@@ -20,6 +20,10 @@ ritmo reales.
 4. **Mazo.** Aparece un nuevo catálogo privado en tu cuenta, listo para estudiar en
    <https://study.engramo.app> y en la app móvil.
 
+**Consejo:** para canciones o fragmentos más largos, pide «una tarjeta por cada línea cantada» (o «por frase»): el asistente une los clips vecinos en uno, con el inicio del primero y el final del último.
+
+**Nota:** algunos asistentes de IA se niegan a trabajar con letras de canciones. Si el tuyo lo hace, prueba con otro asistente o usa un vídeo con habla (una entrevista, una escena de película, un vlog).
+
 Los tiempos de los clips siempre salen de los subtítulos, así que cada clip reproduce exactamente esa
 línea. Más tarde puedes ajustar el inicio y el final de un clip en el editor de tarjetas de la app web.
 

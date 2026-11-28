@@ -302,7 +302,9 @@ impl EngramoMcpServer {
         ),
         description = "Turn YouTube captions into numbered, timed clips (startMs/endMs). Pure and \
         offline: it never fetches YouTube and makes no API call. Clip times come ONLY from this \
-        tool: never invent or edit them. Captions come from the user (SRT, VTT, or text copied \
+        tool: never invent, estimate or edit them. To make a bigger clip (a verse, a sung line), \
+        join adjacent clips: first startMs, last endMs, texts joined (joined length <= 30000 ms); for a different size, re-run \
+        with another `split`. Captions come from the user (SRT, VTT, or text copied \
         from YouTube's 'Show transcript' panel) or, if you can watch the YouTube video yourself \
         (e.g. Gemini), you may write SRT captions yourself first. After parsing, ALWAYS show the \
         user the numbered clips (`#index  m:ss-m:ss  text`) and ask which to keep (\"all\", \
@@ -346,8 +348,9 @@ impl EngramoMcpServer {
         ),
         description = "Create a NEW private language catalog where each card plays a clip of a YouTube \
         video (face: the spoken line + clip, back: your translation). Wrapper over \
-        generate_catalog_with_cards. Clips must come from parse_youtube_captions: never invent or \
-        edit times. Include ONLY the clips the user selected. You write each translation (and an \
+        generate_catalog_with_cards. start_ms/end_ms must be values from parse_youtube_captions (or \
+        the first start / last end of adjacent clips): never invent, estimate or round times. \
+        `text` may fix obvious recognition errors. Include ONLY the clips the user selected. You write each translation (and an \
         optional word dictionary, see engramo://card-schema) yourself: no paid AI is used. Set \
         front_language (the video's language) and back_language as ISO 639-1 codes. Clip length \
         must be 500..=30000 ms. At most 200 clips per call; for more, create the catalog with the \

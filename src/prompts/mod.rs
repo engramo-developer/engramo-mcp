@@ -328,12 +328,22 @@ fn create_youtube_deck(
             Otherwise, ask the user to paste captions (SRT, VTT, or text copied from YouTube's \
             'Show transcript' panel). Never invent captions or times.\n\
          2. **Parse.** Call `parse_youtube_captions` with the video and the captions (pass \
-            `from`/`to` if the user named a range). Clip times come only from this tool.\n\
+            `from`/`to` if the user named a range). Clip times come only from this tool: never estimate, invent, round or shift \
+            times. Every start/end you show or send must be copied from a clip. To join adjacent \
+            clips (a verse, a full sung line), use the first clip's startMs and the last clip's \
+            endMs and join their texts; a joined clip must stay within 30 s (30000 ms), so if it would be longer keep the clips separate. For bigger pieces re-run the parse with `split: \"sentence\"`, \
+            for smaller `split: \"line\"`. A clip cannot be split below caption resolution: if the \
+            user wants a smaller piece, say so and offer the nearest clips.\n\
          3. **Select (always, before translating).** Show the clips as `#index  m:ss-m:ss  text`; \
-            for long lists, page them or group by minute. Ask which to keep: \"all\", numbers or \
+            for long lists, page them or group by minute. After joining, show the joined times exactly as \
+            computed from the tool's values. Leave out clips that are only music, applause or \
+            silence; for songs make one card per sung line (join caption fragments into the sung \
+            line). Ask which to keep: \"all\", numbers or \
             ranges (\"1-12, 20, 31-40\"), a time range, or a wish (then propose a selection and \
             let the user confirm). Only the selected clips go forward.\n\
-         4. **Translate.** For each selected clip, translate its text into {back} yourself and write \
+         4. **Translate.** You may fix obvious speech-recognition errors and add punctuation/capitalization \
+            in a clip's text (same words, same order); never change times when editing text. For each \
+            selected clip, translate its text into {back} yourself and write \
             a word-level dictionary (lowercased source word -> translation; see the \
             `engramo://card-schema` resource for the dictionary shape). For long selections work in \
             chunks.\n\
@@ -666,6 +676,26 @@ mod tests {
         assert!(text.contains("generate_cards"), "{text}");
         assert!(text.contains("engramo://card-schema"), "{text}");
         assert!(text.contains("use the whole video"), "{text}");
+    }
+
+    #[test]
+    fn test_create_youtube_deck_time_and_text_rules() {
+        let text = youtube_deck_text(&[("video", "dQw4w9WgXcQ")]);
+        for anchor in [
+            "never estimate, invent, round or shift",
+            "first clip's startMs and the last clip's endMs",
+            "split: \"sentence\"",
+            "split: \"line\"",
+            "below caption resolution",
+            "joined times exactly as computed",
+            "fix obvious speech-recognition errors",
+            "never change times when editing text",
+            "only music, applause or silence",
+            "one card per sung line",
+            "30000 ms",
+        ] {
+            assert!(text.contains(anchor), "missing {anchor}: {text}");
+        }
     }
 
     #[test]
