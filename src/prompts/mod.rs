@@ -325,12 +325,13 @@ fn create_youtube_deck(
             instrumental parts. (e) No cues for instrumental parts, applause, audience talk or sound \
             tags like [Music]. (f) Millisecond precision `HH:MM:SS,mmm --> HH:MM:SS,mmm`; re-listen to \
             any line you are unsure about. (g) Cover the whole video, start to end. \
-            Otherwise, ask the user to paste captions (SRT, VTT, or text copied from YouTube's \
+            If you cannot or will not transcribe this video (e.g. you refuse song lyrics) or you \
+            are unsure of the timing, or you cannot watch it, ask the user to paste captions (SRT, VTT, or text copied from YouTube's \
             'Show transcript' panel). Never invent captions or times.\n\
          2. **Parse.** Call `parse_youtube_captions` with the video and the captions (pass \
             `from`/`to` if the user named a range). Clip times come only from this tool: never estimate, invent, round or shift \
             times. Every start/end you show or send must be copied from a clip. To join adjacent \
-            clips (a verse, a full sung line), use the first clip's startMs and the last clip's \
+            clips (a full sung line or phrase), use the first clip's startMs and the last clip's \
             endMs and join their texts; a joined clip must stay within 30 s (30000 ms), so if it would be longer keep the clips separate. For bigger pieces re-run the parse with `split: \"sentence\"`, \
             for smaller `split: \"line\"`. A clip cannot be split below caption resolution: if the \
             user wants a smaller piece, say so and offer the nearest clips.\n\
@@ -354,6 +355,14 @@ fn create_youtube_deck(
             catalog with the same face/back shape (face: text + youtube {{videoId, startMs, endMs}} + \
             dictionary; back: text).\n\
          6. **Report** the catalog's short id and card count, and suggest opening it in the app.\n\
+         \n\
+         Rules: (a) For a joined clip, `text` is the joined caption text of exactly those clips (only \
+         obvious recognition errors fixed, same words in the same order): never substitute the \
+         official/textbook lyrics or drop words the clip plays. (b) Always use \
+         `generate_youtube_catalog` for YouTube decks; never fall back to generate_catalog_with_cards. \
+         If a call fails, fix the named field and retry. (c) Auto-captions break lines mid-phrase, so \
+         joined clips can only follow clip boundaries: offer per-line or per-phrase cards, not whole \
+         verses/stanzas, and say so if the user asks for verses.\n\
          \n\
          No paid AI is used anywhere in this flow: you do the captions (if you can watch the video), \
          translation and dictionary yourself."
@@ -693,6 +702,11 @@ mod tests {
             "only music, applause or silence",
             "one card per sung line",
             "30000 ms",
+            "never fall back to generate_catalog_with_cards",
+            "textbook",
+            "fix the named field and retry",
+            "not whole verses/stanzas",
+            "cannot or will not transcribe this video",
         ] {
             assert!(text.contains(anchor), "missing {anchor}: {text}");
         }

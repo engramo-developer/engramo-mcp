@@ -88,27 +88,62 @@ pub struct ParseYoutubeCaptionsParams {
 /// One clip of `generate_youtube_catalog`: times from `parse_youtube_captions`, text in the
 /// video's language, translation in the learner's language.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[schemars(transform = require_clip_text_fields)]
 pub struct YoutubeCatalogClipParams {
     #[schemars(
         description = "Clip start in ms, exactly as returned by parse_youtube_captions (startMs)."
     )]
+    #[serde(alias = "startMs")]
     pub start_ms: i64,
     #[schemars(
         description = "Clip end in ms, exactly as returned by parse_youtube_captions (endMs). \
         endMs - startMs must be 500..=30000."
     )]
+    #[serde(alias = "endMs")]
     pub end_ms: i64,
     #[schemars(
-        description = "The spoken line, in the video's language (the clip's caption text)."
+        description = "The spoken line, in the video's language (the clip's caption text). \
+        Required, not blank."
     )]
+    #[serde(default)]
     pub text: String,
     #[schemars(description = "Your translation of text into back_language. Required, not blank.")]
+    #[serde(default)]
     pub translation: String,
     #[schemars(
         description = "Optional word-level dictionary for the line (lowercased source word -> \
         translation); see engramo://card-schema."
     )]
     pub dictionary: Option<std::collections::HashMap<String, String>>,
+    /// Unknown keys the client sent (e.g. `front`/`back`); reported by validation so one error
+    /// explains the clip shape instead of serde failing one field at a time.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: std::collections::HashMap<String, serde_json::Value>,
+}
+
+/// `text`/`translation` are `serde(default)` so a missing one is reported by validation with
+/// the clip index; keep them `required` (and without a `default`) in the published schema.
+fn require_clip_text_fields(schema: &mut schemars::Schema) {
+    for k in ["text", "translation"] {
+        if let Some(prop) = schema
+            .get_mut("properties")
+            .and_then(|p| p.get_mut(k))
+            .and_then(|v| v.as_object_mut())
+        {
+            prop.remove("default");
+        }
+        if let Some(obj) = schema.as_object_mut() {
+            let req = obj
+                .entry("required")
+                .or_insert_with(|| serde_json::json!([]));
+            if let Some(arr) = req.as_array_mut()
+                && !arr.iter().any(|v| v == k)
+            {
+                arr.push(k.into());
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -139,6 +174,12 @@ pub struct GenerateYoutubeCatalogParams {
     pub levels: Option<Vec<crate::catalog_filters::LevelParam>>,
 }
 
+/// Keys of a `parse_youtube_captions` clip that are harmless when passed through.
+const IGNORED_CLIP_KEYS: &[&str] = &["index"];
+/// Caps on reflected unknown key names in the validation error.
+const MAX_NAMES: usize = 5;
+const MAX_NAME_CHARS: usize = 32;
+
 /// Validates a `generate_youtube_catalog` request (no I/O) and builds the equivalent
 /// `generate_catalog_with_cards` params. Errors name clips as `clips[i]`.
 pub fn build_youtube_catalog_params(
@@ -160,11 +201,36 @@ pub fn build_youtube_catalog_params(
     }
     let mut cards = Vec::with_capacity(p.clips.len());
     for (i, c) in p.clips.into_iter().enumerate() {
+        // `index` is part of parse_youtube_captions output; passing clips through is fine.
+        let mut names: Vec<String> = c
+            .extra
+            .keys()
+            .filter(|k| !IGNORED_CLIP_KEYS.contains(&k.as_str()))
+            .map(|k| k.chars().take(MAX_NAME_CHARS).collect())
+            .collect();
+        if !names.is_empty() {
+            names.sort_unstable();
+            let more = names.len().saturating_sub(MAX_NAMES);
+            names.truncate(MAX_NAMES);
+            let suffix = if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "clips[{i}]: unknown field(s) {}{suffix}; each clip is {{\"start_ms\", \"end_ms\", \"text\", \"translation\", \"dictionary\"?}}",
+                names.join(", ")
+            ));
+        }
         if c.text.trim().is_empty() {
-            return Err(format!("clips[{i}]: text must not be blank"));
+            return Err(format!(
+                "clips[{i}]: text is required — the clip's caption text in front_language (not blank)"
+            ));
         }
         if c.translation.trim().is_empty() {
-            return Err(format!("clips[{i}]: translation must not be blank"));
+            return Err(format!(
+                "clips[{i}]: translation is required — your translation of text into back_language (not blank)"
+            ));
         }
         let mut face = CardContent::plain(c.text);
         face.youtube = Some(CardYoutubeClip {
@@ -350,7 +416,11 @@ impl EngramoMcpServer {
         video (face: the spoken line + clip, back: your translation). Wrapper over \
         generate_catalog_with_cards. start_ms/end_ms must be values from parse_youtube_captions (or \
         the first start / last end of adjacent clips): never invent, estimate or round times. \
-        `text` may fix obvious recognition errors. Include ONLY the clips the user selected. You write each translation (and an \
+        `text` may fix obvious recognition errors. For a joined clip, `text` is the joined caption text of \
+        exactly those clips (only obvious recognition errors fixed, same words in the same order): never \
+        substitute the official/textbook lyrics or drop words the clip plays. Always use this tool for \
+        YouTube decks; never fall back to generate_catalog_with_cards. If a call fails, fix the named \
+        field and retry. Include ONLY the clips the user selected. You write each translation (and an \
         optional word dictionary, see engramo://card-schema) yourself: no paid AI is used. Set \
         front_language (the video's language) and back_language as ISO 639-1 codes. Clip length \
         must be 500..=30000 ms. At most 200 clips per call; for more, create the catalog with the \
@@ -655,6 +725,7 @@ mod tests {
                 text: "Hola, ¿cómo estás?".to_owned(),
                 translation: "Hi, how are you?".to_owned(),
                 dictionary: None,
+                extra: Default::default(),
             }
         }
 
@@ -762,6 +833,145 @@ mod tests {
             let mut bad = clip(5_000, 7_000);
             bad.text = String::new();
             assert_rejected(req(vec![bad]), "clips[0]: text").await;
+        }
+
+        #[tokio::test]
+        async fn test_generate_youtube_catalog_missing_translation_is_validation_error() {
+            let p: GenerateYoutubeCatalogParams = serde_json::from_value(json!({
+                "name": "La Camisa Negra",
+                "video": "dQw4w9WgXcQ",
+                "front_language": "es",
+                "back_language": "en",
+                "clips": [
+                    {"start_ms": 1000, "end_ms": 3000, "text": "Hola", "translation": "Hi"},
+                    {"start_ms": 5000, "end_ms": 7000, "text": "Adiós"}
+                ]
+            }))
+            .expect("missing translation must not be a serde error");
+            assert_rejected(p, "clips[1]: translation is required").await;
+        }
+
+        fn req_json(clips: serde_json::Value) -> GenerateYoutubeCatalogParams {
+            serde_json::from_value(json!({
+                "name": "La Camisa Negra",
+                "video": "dQw4w9WgXcQ",
+                "front_language": "es",
+                "back_language": "en",
+                "clips": clips
+            }))
+            .expect("clip shape errors must come from validation, not serde")
+        }
+
+        #[tokio::test]
+        async fn test_generate_youtube_catalog_accepts_camel_case_times() {
+            let p = req_json(json!([
+                {"startMs": 1000, "endMs": 3000, "text": "Hola", "translation": "Hi"}
+            ]));
+            let (r, _mock) = run(p).await;
+            assert!(!r.is_error.unwrap_or(false), "{}", text_of(&r));
+        }
+
+        #[tokio::test]
+        async fn test_generate_youtube_catalog_unknown_clip_fields_are_named() {
+            let p = req_json(json!([
+                {"start_ms": 1000, "end_ms": 3000, "front": "Hola", "back": "Hi"}
+            ]));
+            assert_rejected(p, "clips[0]: unknown field(s) back, front").await;
+        }
+
+        #[tokio::test]
+        async fn test_generate_youtube_catalog_accepts_parse_output_clip_with_index() {
+            let p = req_json(json!([
+                {"index": 3, "startMs": 1000, "endMs": 3000, "text": "Hola", "translation": "Hi"}
+            ]));
+            let (r, _mock) = run(p).await;
+            assert!(!r.is_error.unwrap_or(false), "{}", text_of(&r));
+        }
+
+        #[test]
+        fn test_generate_youtube_catalog_unknown_field_names_are_capped() {
+            let mut clip = serde_json::Map::new();
+            clip.insert("start_ms".into(), json!(1000));
+            clip.insert("end_ms".into(), json!(3000));
+            for n in 0..8 {
+                clip.insert(format!("k{n}{}", "x".repeat(100)), json!(1));
+            }
+            let p = req_json(json!([clip]));
+            let err = build_youtube_catalog_params(p).unwrap_err();
+            assert!(err.contains("(+3 more)"), "{err}");
+            assert!(!err.contains(&"x".repeat(40)), "{err}");
+        }
+
+        #[test]
+        fn test_generate_youtube_catalog_published_schema_requires_clip_text_fields() {
+            let tools = EngramoMcpServer::youtube_tools_router().list_all();
+            let tool = tools
+                .iter()
+                .find(|t| t.name == "generate_youtube_catalog")
+                .unwrap();
+            let schema = serde_json::Value::Object((*tool.input_schema).clone());
+            let items = &schema["properties"]["clips"]["items"];
+            let clip = match items.get("$ref").and_then(|r| r.as_str()) {
+                Some(r) => {
+                    let name = r.rsplit('/').next().unwrap();
+                    schema["$defs"][name].clone()
+                }
+                None => items.clone(),
+            };
+            for k in ["text", "translation"] {
+                assert!(
+                    clip["required"].as_array().unwrap().contains(&json!(k)),
+                    "{schema}"
+                );
+                assert!(clip["properties"][k].get("default").is_none(), "{schema}");
+            }
+            assert!(clip["properties"].get("extra").is_none(), "{schema}");
+        }
+
+        #[test]
+        fn test_generate_youtube_catalog_description_keeps_clip_rules() {
+            let tools = EngramoMcpServer::youtube_tools_router().list_all();
+            let d = tools
+                .iter()
+                .find(|t| t.name == "generate_youtube_catalog")
+                .unwrap()
+                .description
+                .as_deref()
+                .unwrap()
+                .to_owned();
+            for anchor in [
+                "never fall back to generate_catalog_with_cards",
+                "textbook",
+                "fix the named",
+                "same words in the same order",
+            ] {
+                assert!(d.contains(anchor), "missing {anchor}: {d}");
+            }
+        }
+
+        #[tokio::test]
+        async fn test_generate_youtube_catalog_missing_text_is_validation_error() {
+            let p = req_json(json!([
+                {"start_ms": 1000, "end_ms": 3000, "translation": "Hi"}
+            ]));
+            assert_rejected(p, "clips[0]: text is required").await;
+        }
+
+        #[tokio::test]
+        async fn test_generate_youtube_catalog_schema_lists_clip_fields_only() {
+            let schema =
+                serde_json::to_value(schemars::schema_for!(YoutubeCatalogClipParams)).unwrap();
+            let props = schema["properties"].as_object().unwrap();
+            for k in ["start_ms", "end_ms", "text", "translation", "dictionary"] {
+                assert!(props.contains_key(k), "{schema}");
+            }
+            let required = schema["required"].as_array().unwrap();
+            for k in ["start_ms", "end_ms", "text", "translation"] {
+                assert!(required.contains(&json!(k)), "{schema}");
+            }
+            assert!(!props.contains_key("extra"), "{schema}");
+            assert!(props["text"].get("default").is_none(), "{schema}");
+            assert!(props["translation"].get("default").is_none(), "{schema}");
         }
 
         #[tokio::test]

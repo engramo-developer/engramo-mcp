@@ -9,10 +9,10 @@ ritmo reales.
 
 ## Cómo funciona
 
-1. **Subtítulos.** Si tu asistente puede ver vídeos de YouTube (por ejemplo, Gemini), dale solo el enlace
-   y él mismo escribe los subtítulos. Si no (Claude, ChatGPT), pega los subtítulos: en YouTube, abre la
+1. **Subtítulos.** Lo más fiable, para cualquier asistente: pega los subtítulos. En YouTube, abre la
    descripción del vídeo y pulsa **Mostrar transcripción**, luego copia el texto. También sirve un
-   archivo `.srt` o `.vtt`.
+   archivo `.srt` o `.vtt`. Los asistentes que pueden ver vídeos (por ejemplo, Gemini) a veces escriben
+   los subtítulos solo con el enlace, pero no siempre (por ejemplo, pueden negarse con canciones).
 2. **Elige las líneas.** El asistente te muestra una lista numerada de clips (`#3  0:41–0:44  ...`).
    Responde con «todos», números («1–12, 20»), un rango de tiempo («2:00–5:30») o un deseo («solo las
    frases útiles»).
@@ -20,7 +20,7 @@ ritmo reales.
 4. **Mazo.** Aparece un nuevo catálogo privado en tu cuenta, listo para estudiar en
    <https://study.engramo.app> y en la app móvil.
 
-**Consejo:** para canciones o fragmentos más largos, pide «una tarjeta por cada línea cantada» (o «por frase»): el asistente une los clips vecinos en uno, con el inicio del primero y el final del último.
+**Consejo:** para canciones o fragmentos más largos, pide «una tarjeta por cada línea cantada» (o «por frase»): el asistente une los clips vecinos en uno, con el inicio del primero y el final del último. Los subtítulos automáticos cortan las líneas a mitad de frase, así que las tarjetas siguen los límites de los subtítulos: pide una por línea o por frase, no estrofas enteras.
 
 **Nota:** algunos asistentes de IA se niegan a trabajar con letras de canciones. Si el tuyo lo hace, prueba con otro asistente o usa un vídeo con habla (una entrevista, una escena de película, un vlog).
 
@@ -33,20 +33,20 @@ al mes, Pro 100 al mes. Pregunta «¿Cuánto de mi plan de EngrAmo he usado?» p
 
 ## Instrucciones listas para pegar
 
-### 1. Solo el enlace (asistentes que pueden ver vídeos)
-
-```text
-Crea un mazo de EngrAmo a partir de este vídeo: https://www.youtube.com/watch?v=<id>
-Estoy aprendiendo inglés y hablo español. Escribe tú los subtítulos, muéstrame los clips numerados
-y déjame elegir los que me quedo.
-```
-
-### 2. Con subtítulos pegados (Claude, ChatGPT y otros)
+### 1. Con subtítulos pegados (funciona en todos)
 
 ```text
 Crea un mazo de EngrAmo a partir de https://www.youtube.com/watch?v=<id>
 El vídeo está en inglés; tradúcelo al español. Aquí está la transcripción:
 <pega la transcripción o el texto del .srt>
+```
+
+### 2. Solo el enlace (puede funcionar con asistentes que ven vídeos)
+
+```text
+Crea un mazo de EngrAmo a partir de este vídeo: https://www.youtube.com/watch?v=<id>
+Estoy aprendiendo inglés y hablo español. Escribe tú los subtítulos, muéstrame los clips numerados
+y déjame elegir los que me quedo.
 ```
 
 ### 3. Solo una parte del vídeo

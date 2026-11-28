@@ -8,17 +8,17 @@ the key words. You learn the phrases from real speech, with the real voice and t
 
 ## How it works
 
-1. **Captions.** If your assistant can watch YouTube videos (for example Gemini), give it just the link
-   and it writes the captions itself. Otherwise (Claude, ChatGPT), paste the captions: on YouTube, open
-   the video description and click **Show transcript**, then copy the text. An `.srt` or `.vtt` file
-   works too.
+1. **Captions.** The most reliable way, for every assistant: paste the captions. On YouTube, open the
+   video description and click **Show transcript**, then copy the text. An `.srt` or `.vtt` file works
+   too. Assistants that can watch videos (for example Gemini) may write the captions from just the
+   link, but not always (for example, they may refuse songs).
 2. **Pick the lines.** The assistant shows you a numbered list of clips (`#3  0:41–0:44  ...`). Answer
    with "all", numbers ("1–12, 20"), a time range ("2:00–5:30") or a wish ("only the useful phrases").
 3. **Translation and dictionary.** The assistant translates only the clips you picked.
 4. **Deck.** A new private catalog appears in your account, ready to study on <https://study.engramo.app>
    and in the mobile app.
 
-**Tip:** for songs or longer pieces, ask for "one card per sung line" (or "per phrase"): the assistant joins neighbouring clips into one, using the first clip's start and the last clip's end.
+**Tip:** for songs or longer pieces, ask for "one card per sung line" (or "per phrase"): the assistant joins neighbouring clips into one, using the first clip's start and the last clip's end. Auto-captions break lines mid-phrase, so cards follow caption boundaries: ask per line or per phrase, not whole verses.
 
 **Note:** some AI assistants refuse to work with song lyrics. If yours does, try another assistant, or use a video with speech (an interview, a film scene, a vlog).
 
@@ -31,20 +31,20 @@ Pro 100 a month. Ask "How much of my EngrAmo plan have I used?" to check.
 
 ## Ready-to-paste prompts
 
-### 1. Just the link (assistants that can watch videos)
-
-```text
-Make an EngrAmo deck from this video: https://www.youtube.com/watch?v=<id>
-I'm learning Spanish and I speak English. Write the captions yourself, show me the numbered clips,
-and let me pick the ones to keep.
-```
-
-### 2. With pasted captions (Claude, ChatGPT and others)
+### 1. With pasted captions (works everywhere)
 
 ```text
 Make an EngrAmo deck from https://www.youtube.com/watch?v=<id>
 The video is in Spanish; translate it into English. Here is the transcript:
 <paste the transcript or the .srt text>
+```
+
+### 2. Just the link (may work with assistants that watch videos)
+
+```text
+Make an EngrAmo deck from this video: https://www.youtube.com/watch?v=<id>
+I'm learning Spanish and I speak English. Write the captions yourself, show me the numbered clips,
+and let me pick the ones to keep.
 ```
 
 ### 3. Only part of the video
