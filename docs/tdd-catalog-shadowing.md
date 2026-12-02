@@ -1,6 +1,6 @@
 # TDD: Expose catalog shadowing setup as an MCP tool (plus two directory-scan fixes)
 
-**Status:** draft for review (2026-10-26). Nothing implemented yet.
+**Status (2026-12-02):** implemented — PRs #117 and #118 (2026-10-26), released in v1.2.14. Was: draft for review (2026-10-26), nothing implemented yet.
 **Branch (planned):** `feat/catalog-shadowing-tool`, cut from `main` at `6748a63`.
 **Release:** not part of this work. The user cuts the release with `/release` later.
 

@@ -1,7 +1,6 @@
 # TDD: Catalog filters in MCP (front/back language, topics, levels, tags)
 
-Status: **designed, not started** (2026-10-31). Nothing is committed and there is no branch yet. Read this whole
-document before you start any phase.
+Status: **implemented** — PR #126 (2026-10-31), released in v1.3.0. Was: designed, not started (2026-10-31).
 
 Backend design: `engram-ws/tdds/extended-catalog-filters.md` (§15 and its revisions 12 to 22 are the current ones).
 Backend code: `engram-api` `main` @ `d7b97fc` ("Feat/extended catalog filters (#15)"). `git diff main
