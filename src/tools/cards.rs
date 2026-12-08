@@ -46,8 +46,9 @@ pub struct UpdateCardParams {
     pub card_id: String,
     #[schemars(
         description = "Face patch (optional). Omitted keys keep the stored value; send null to \
-        clear audioId, visualId+visualType (together), dictionary, richText, or style. \
-        Changing `text` without `richText` drops the stored formatting. richText styling goes \
+        clear audioId, visualId+visualType (together), dictionary, richText, markup, or style. \
+        Changing `text` without `richText` drops the stored formatting; the same goes for \
+        `markup` (Markdown): to edit it send only `markup`, never together with richText. richText styling goes \
         under a nested `style` object, e.g. {\"text\":\"gracias.\",\"style\":{\"bold\":true,\"fontColor\":\"#27AE60\"}}."
     )]
     pub face: Option<CardContentPatch>,

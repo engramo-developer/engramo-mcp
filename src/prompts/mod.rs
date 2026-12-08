@@ -225,7 +225,9 @@ fn create_flashcard(topic: &str, catalog_id: Option<&str>) -> GetPromptResult {
              Guidelines:\n\
              - Face: a single, focused question. Avoid yes/no questions.\n\
              - Back: a concise, precise answer (1-3 sentences). Include an example if helpful.\n\
-             - Use `rich_text` spans for code (fontFamily=monospace) and key terms (bold=true).\n\
+             - Use `rich_text` spans for key terms (bold=true). For code blocks, lists or tables \
+             set `markup` (Markdown, formatVersion 1) instead, with a language-tagged code fence; \
+             never send both `rich_text` and `markup`, and still set `text`.\n\
              - After drafting, call `generate_card` to save it.{catalog_hint}"
     ))])
 }
@@ -468,6 +470,20 @@ mod tests {
             assert!(text.contains("Rust ownership"), "{text}");
             assert!(text.contains("generate_card"), "{text}");
             assert!(text.contains("engramo://card-schema"), "{text}");
+        } else {
+            panic!("expected text content");
+        }
+    }
+
+    #[test]
+    fn test_create_flashcard_mentions_markup_for_code() {
+        let params = GetPromptRequestParams::new(PROMPT_CREATE_FLASHCARD)
+            .with_arguments(args(&[("topic", "Rust ownership")]));
+        let result = get(params).unwrap();
+        if let ContentBlock::Text(TextContent { text, .. }) = &result.messages[0].content {
+            assert!(text.contains("`markup`"), "{text}");
+            assert!(text.contains("never send both"), "{text}");
+            assert!(!text.contains("fontFamily=monospace"), "{text}");
         } else {
             panic!("expected text content");
         }

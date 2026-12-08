@@ -586,6 +586,26 @@ impl YoutubeClip {
     }
 }
 
+/// Format-tagged markup for one card side (e.g. Markdown). Mirrors `engram-api`'s `Markup`.
+///
+/// `format` is an open string, never a closed enum: a format this server has never heard of
+/// round-trips byte for byte, so new formats need no MCP release to pass through. The whole
+/// object is replaced or cleared atomically; its fields are never merged one by one.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, schemars::JsonSchema)]
+pub struct Markup {
+    /// Format id, lowercase. Today only `"markdown"` is accepted on write.
+    pub format: String,
+    /// Format version (integer >= 1). Use `1` for `markdown`. Defaults to 1 when omitted.
+    #[serde(
+        rename = "formatVersion",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub format_version: Option<u16>,
+    /// The markup source text, e.g. the Markdown string (<= 16 KB for Markdown).
+    pub source: String,
+}
+
 /// Card face or back content.
 /// LLMs should use `rich_text` spans for visual emphasis (code → monospace, keywords → bold).
 /// If only `text` is provided, default styles are applied.
@@ -599,6 +619,11 @@ pub struct CardContent {
     /// Optional styled spans. Use for bold, colors, monospace code, etc.
     #[serde(rename = "richText", skip_serializing_if = "Option::is_none")]
     pub rich_text: Option<Vec<RichTextSpan>>,
+    /// Optional Markdown (or other format-tagged) markup for structure: code blocks, lists,
+    /// tables, media links. Never send together with `richText`. When set, the server derives
+    /// `text` from it. See `engramo://card-schema`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markup: Option<Markup>,
     /// Card-level style overrides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<CardStyle>,
@@ -653,6 +678,7 @@ impl CardContent {
         Self {
             text: text.into(),
             rich_text: None,
+            markup: None,
             style: None,
             dictionary: None,
             audio_id: None,
@@ -688,6 +714,15 @@ pub struct CardContentPatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub rich_text: Option<Option<Vec<RichTextSpan>>>,
+    /// Markdown markup for this side; `null` clears it. Replaced as a whole object. To edit
+    /// the markup send only `markup` (not `text`): changing `text` alone drops the stored
+    /// markup; echoing the unchanged `markup` keeps it. Never send together with `richText`.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub markup: Option<Option<Markup>>,
     /// Card-level style; `null` clears it.
     #[serde(
         default,
@@ -1213,6 +1248,60 @@ mod tests {
     }
 
     #[test]
+    fn test_markup_round_trips_any_format_string() {
+        for fmt in ["markdown", "html", "future-fmt-9"] {
+            let json = serde_json::json!({
+                "text": "t",
+                "markup": {"format": fmt, "formatVersion": 3, "source": "s\n\u{1F600}"}
+            });
+            let c: CardContent = serde_json::from_value(json.clone()).unwrap();
+            let m = c.markup.as_ref().unwrap();
+            assert_eq!((m.format.as_str(), m.format_version), (fmt, Some(3)));
+            assert_eq!(serde_json::to_value(&c).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn test_markup_absent_version_and_absent_markup_stay_absent() {
+        let c: CardContent = serde_json::from_value(serde_json::json!({
+            "text": "t", "markup": {"format": "markdown", "source": "x"}
+        }))
+        .unwrap();
+        let v = serde_json::to_value(&c).unwrap();
+        assert!(
+            !v["markup"]
+                .as_object()
+                .unwrap()
+                .contains_key("formatVersion")
+        );
+        let plain = serde_json::to_value(CardContent::plain("t")).unwrap();
+        assert!(!plain.as_object().unwrap().contains_key("markup"));
+    }
+
+    #[test]
+    fn test_card_content_patch_markup_three_state() {
+        let parse =
+            |v: serde_json::Value| -> CardContentPatch { serde_json::from_value(v).unwrap() };
+        assert!(parse(serde_json::json!({})).markup.is_none());
+        assert_eq!(
+            parse(serde_json::json!({"markup": null})).markup,
+            Some(None)
+        );
+        let set = parse(serde_json::json!({
+            "markup": {"format": "markdown", "formatVersion": 1, "source": "**a**"}
+        }));
+        assert_eq!(
+            set.markup.as_ref().unwrap().as_ref().unwrap().source,
+            "**a**"
+        );
+        assert_eq!(
+            serde_json::to_value(parse(serde_json::json!({"markup": null}))).unwrap(),
+            serde_json::json!({"markup": null})
+        );
+        assert!(set.unknown.is_empty());
+    }
+
+    #[test]
     fn test_card_content_patch_empty_serializes_to_empty_object() {
         let patch: CardContentPatch = serde_json::from_value(serde_json::json!({})).unwrap();
         assert_eq!(serde_json::to_value(&patch).unwrap(), serde_json::json!({}));
@@ -1536,6 +1625,7 @@ mod tests {
                         ..Default::default()
                     }),
                 }]),
+                markup: None,
                 style: None,
                 dictionary: None,
                 audio_id: None,
