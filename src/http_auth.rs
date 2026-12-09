@@ -24,7 +24,7 @@ use axum::{
     extract::{Request, State},
     http::{
         HeaderValue, Method, StatusCode,
-        header::{AUTHORIZATION, RETRY_AFTER, WWW_AUTHENTICATE},
+        header::{AUTHORIZATION, WWW_AUTHENTICATE},
     },
     middleware::Next,
     response::{IntoResponse, Response},
@@ -47,9 +47,12 @@ const HEADER_SESSION_ID: &str = "mcp-session-id";
 const MAX_TOKEN_LEN: usize = 4096;
 
 /// How long rmcp keeps an idle session alive. Set explicitly on the session manager
-/// in `build_app` (rather than relying on rmcp's default) so [`BINDING_TTL`] and the
-/// per-token eviction below are derived from the value rmcp actually uses.
-pub const SESSION_KEEP_ALIVE: Duration = Duration::from_secs(300);
+/// in `build_app` (rather than relying on rmcp's default) so [`BINDING_TTL`] is derived
+/// from the value rmcp actually uses. Generous on purpose: an LLM can spend many minutes
+/// composing a batch of tool calls between two requests, and a session that expired in the
+/// meantime surfaces as "session terminated" in clients that handle 404 poorly (#156).
+/// Per-token memory stays bounded by [`MAX_SESSIONS_PER_TOKEN`] (LRU eviction).
+pub const SESSION_KEEP_ALIVE: Duration = Duration::from_secs(30 * 60);
 
 /// Slack on top of the keep-alive window for in-flight requests and handler-side
 /// activity (rmcp also resets its idle timer on handler events such as progress
@@ -63,22 +66,14 @@ const BINDING_SLACK: Duration = Duration::from_secs(60);
 const BINDING_TTL: Duration =
     Duration::from_secs(2 * SESSION_KEEP_ALIVE.as_secs() + BINDING_SLACK.as_secs());
 
-/// A binding idle this long belongs to a session rmcp has almost certainly closed; only
-/// such bindings are evicted to make room for a token's new session.
-const EVICTABLE_IDLE: Duration =
-    Duration::from_secs(SESSION_KEEP_ALIVE.as_secs() + BINDING_SLACK.as_secs());
-
-const _: () = assert!(
-    BINDING_TTL.as_secs() >= EVICTABLE_IDLE.as_secs(),
-    "BINDING_TTL must outlive the eviction threshold"
-);
-
 /// Minimum spacing between table-wide prunes triggered from the capacity pre-check
 /// (the prune in `bind` always runs; it is already authenticated and probe-bounded).
 const PRUNE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Cap on live bindings per bearer token, so one account cannot fill the table
-/// and block session opens for everyone else.
+/// and block session opens for everyone else. A token at the cap that opens another
+/// session evicts (and closes) its own least-recently-used one: some clients open a
+/// session per parallel tool call, and refusing them would break the newest work.
 const MAX_SESSIONS_PER_TOKEN: usize = 32;
 
 /// Cap on concurrent session-open probes (`GET /me`) against the EngrAmo API, so
@@ -336,17 +331,16 @@ enum Capacity {
     Available,
     /// The whole table is full (flood) — 503.
     TableFull,
-    /// This token holds its maximum number of live sessions; none is old enough to
-    /// evict. Retry after roughly this long — 429.
-    TokenFull(Duration),
 }
 
 /// Outcome of [`SessionTokens::bind`]; anything but `Bound` refuses the open.
 #[derive(Debug, PartialEq, Eq)]
 enum BindOutcome {
     Bound,
+    /// Bound after evicting this token's least-recently-used binding (the id returned);
+    /// the caller closes that rmcp session so it cannot outlive its binding.
+    BoundEvicting(String),
     TableFull,
-    TokenFull(Duration),
 }
 
 impl Table {
@@ -394,31 +388,24 @@ impl Table {
         self.last_prune = Some(Instant::now());
     }
 
-    /// The session of `token` idle the longest, with its idle time.
-    fn oldest_of(&self, token: &str) -> Option<(&String, Duration)> {
+    /// The session of `token` used least recently. The scan is bounded by
+    /// `MAX_SESSIONS_PER_TOKEN`.
+    fn oldest_of(&self, token: &str) -> Option<&String> {
         self.per_token
             .get(token)?
             .iter()
             .filter_map(|id| self.by_session.get_key_value(id))
-            .map(|(id, b)| (id, b.last_seen.elapsed()))
-            .max_by_key(|(_, idle)| *idle)
+            .min_by_key(|(_, b)| b.last_seen)
+            .map(|(id, _)| id)
     }
 
-    /// Read-only: can a new session for `token` be tracked (possibly after evicting
-    /// one of its own sessions idle past [`EVICTABLE_IDLE`])? The scan, if any, is
-    /// bounded by `MAX_SESSIONS_PER_TOKEN`.
-    fn assess(&self, token: &str) -> Capacity {
+    /// Read-only: can a new session be tracked? A token at its own cap always can,
+    /// by evicting its least-recently-used session.
+    fn assess(&self) -> Capacity {
         if self.by_session.len() >= MAX_TRACKED_SESSIONS {
-            return Capacity::TableFull;
-        }
-        if self.count_of(token) < MAX_SESSIONS_PER_TOKEN {
-            return Capacity::Available;
-        }
-        match self.oldest_of(token) {
-            Some((_, idle)) if idle <= EVICTABLE_IDLE => {
-                Capacity::TokenFull((EVICTABLE_IDLE - idle).max(Duration::from_secs(1)))
-            }
-            _ => Capacity::Available,
+            Capacity::TableFull
+        } else {
+            Capacity::Available
         }
     }
 }
@@ -439,25 +426,24 @@ impl SessionTokens {
         }
     }
 
-    /// Records the binding unless the table (or this token's share of it) is full.
-    /// Prunes expired bindings and, when the token is at its cap, first evicts that
-    /// token's own longest-idle binding if it has been idle past the keep-alive plus slack
-    /// (rmcp has closed that session, or the client will re-initialize on its 404). Capacity
-    /// is re-checked under the same write lock as the insert, so many concurrent opens
-    /// cannot all slip past an earlier `has_capacity`.
+    /// Records the binding unless the table is full. Prunes expired bindings and, when
+    /// the token is at its cap, first evicts that token's own least-recently-used binding
+    /// (its client re-initializes on the 404). Capacity is re-checked under the same write
+    /// lock as the insert, so many concurrent opens cannot all slip past an earlier
+    /// `has_capacity`.
     async fn bind(&self, session_id: &str, token: String) -> BindOutcome {
         let mut guard = self.inner.write().await;
         guard.prune();
+        let mut evicted = None;
         if !guard.by_session.contains_key(session_id) {
-            match guard.assess(&token) {
-                Capacity::Available => {}
-                Capacity::TableFull => return BindOutcome::TableFull,
-                Capacity::TokenFull(retry) => return BindOutcome::TokenFull(retry),
+            if guard.assess() == Capacity::TableFull {
+                return BindOutcome::TableFull;
             }
             if guard.count_of(&token) >= MAX_SESSIONS_PER_TOKEN
-                && let Some(victim) = guard.oldest_of(&token).map(|(id, _)| id.clone())
+                && let Some(victim) = guard.oldest_of(&token).cloned()
             {
                 guard.remove(&victim);
+                evicted = Some(victim);
             }
         }
         guard.insert(
@@ -467,22 +453,24 @@ impl SessionTokens {
                 last_seen: Instant::now(),
             },
         );
-        BindOutcome::Bound
+        match evicted {
+            Some(victim) => BindOutcome::BoundEvicting(victim),
+            None => BindOutcome::Bound,
+        }
     }
 
     async fn unbind(&self, session_id: &str) {
         self.inner.write().await.remove(session_id);
     }
 
-    /// Whether a new session for `token` can still be tracked. Read-only; the work
-    /// is bounded by `MAX_SESSIONS_PER_TOKEN` on the hot path; only when the table is full does it take the write lock for a
-    /// rate-limited prune, so a flood cannot serialize the table.
-    async fn has_capacity(&self, token: &str) -> Capacity {
+    /// Whether a new session can still be tracked. Read-only on the hot path; only when
+    /// the table is full does it take the write lock for a rate-limited prune, so a flood
+    /// cannot serialize the table.
+    async fn has_capacity(&self) -> Capacity {
         {
             let guard = self.inner.read().await;
-            let cap = guard.assess(token);
-            if cap != Capacity::TableFull {
-                return cap;
+            if guard.assess() == Capacity::Available {
+                return Capacity::Available;
             }
         }
         let mut guard = self.inner.write().await;
@@ -492,7 +480,7 @@ impl SessionTokens {
         {
             guard.prune();
         }
-        guard.assess(token)
+        guard.assess()
     }
 
     #[cfg(test)]
@@ -526,18 +514,6 @@ fn table_full() -> Response {
         "Too many active sessions, try again later",
     )
         .into_response()
-}
-
-/// 429 for a token at its per-token session cap, with `Retry-After` in whole seconds.
-fn too_many_sessions(retry_after: Duration) -> Response {
-    let mut resp = (
-        StatusCode::TOO_MANY_REQUESTS,
-        "Too many active sessions for this token, try again later",
-    )
-        .into_response();
-    resp.headers_mut()
-        .insert(RETRY_AFTER, HeaderValue::from(retry_after.as_secs().max(1)));
-    resp
 }
 
 fn api_unavailable() -> Response {
@@ -675,18 +651,9 @@ pub async fn bearer_auth_middleware(
                         .into_response();
                 }
                 req = Request::from_parts(parts, axum::body::Body::from(bytes));
-                // A token at its cap is refused only after the probe, so a revoked
-                // token still gets 401 rather than a misleading 429.
-                let mut token_full = None;
-                match sessions.has_capacity(&token).await {
-                    Capacity::Available => {}
-                    Capacity::TableFull => {
-                        tracing::error!(
-                            "session binding table is full — refusing new MCP sessions"
-                        );
-                        return table_full();
-                    }
-                    Capacity::TokenFull(retry) => token_full = Some(retry),
+                if sessions.has_capacity().await == Capacity::TableFull {
+                    tracing::error!("session binding table is full — refusing new MCP sessions");
+                    return table_full();
                 }
                 // Queue briefly so short bursts are absorbed instead of turning the
                 // upstream-flood bound into an instant lockout for legitimate opens.
@@ -707,9 +674,6 @@ pub async fn bearer_auth_middleware(
                         return api_unavailable();
                     }
                 }
-                if let Some(retry) = token_full {
-                    return too_many_sessions(retry);
-                }
             }
         }
     }
@@ -729,14 +693,13 @@ pub async fn bearer_auth_middleware(
     {
         match sessions.bind(new_id, token).await {
             BindOutcome::Bound => {}
+            // The evicted session's binding is gone, so it could only ever 404; close it
+            // so it cannot hold memory until its keep-alive expires.
+            BindOutcome::BoundEvicting(victim) => auth.discard_session(&victim).await,
             BindOutcome::TableFull => {
                 tracing::error!("session binding table is full — dropping new MCP session");
                 auth.discard_session(new_id).await;
                 return table_full();
-            }
-            BindOutcome::TokenFull(retry) => {
-                auth.discard_session(new_id).await;
-                return too_many_sessions(retry);
             }
         }
     }
@@ -1414,85 +1377,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_per_token_session_cap_blocks_one_token_but_not_others() {
-        let server = MockServer::start().await;
-        mock_me(&server, 200).await;
+    async fn test_token_at_cap_evicts_its_least_recently_used_session() {
         let sessions = SessionTokens::new();
-        for i in 0..MAX_SESSIONS_PER_TOKEN {
-            assert_eq!(
-                sessions.bind(&format!("s-{i}"), VICTIM.to_string()).await,
-                BindOutcome::Bound
-            );
-        }
-        // The capped token is refused with 429 + Retry-After once its bearer is validated...
-        let resp = app_with(sessions.clone(), &server.uri())
-            .oneshot(open_req("POST", VICTIM, None))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
-        let retry: u64 = resp.headers()[RETRY_AFTER]
-            .to_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert!((1..=EVICTABLE_IDLE.as_secs()).contains(&retry));
-        assert_eq!(me_calls(&server).await, 1);
-        // ...and a direct bind past the cap is refused too, while another token still works.
-        assert!(matches!(
+        // Recently used, not idle: eviction no longer waits for the keep-alive.
+        fill(&sessions, VICTIM, MAX_SESSIONS_PER_TOKEN, Duration::ZERO).await;
+        let lru = format!("{VICTIM}-{}", MAX_SESSIONS_PER_TOKEN - 1);
+        assert_eq!(
             sessions.bind("extra", VICTIM.to_string()).await,
-            BindOutcome::TokenFull(_)
-        ));
-        let resp = app_with(sessions, &server.uri())
-            .oneshot(open_req("POST", ATTACKER, None))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+            BindOutcome::BoundEvicting(lru.clone())
+        );
+        // One evicted, one bound: still at the cap, never above it.
+        assert_eq!(sessions.len().await, MAX_SESSIONS_PER_TOKEN);
+        let guard = sessions.inner.read().await;
+        assert!(!guard.by_session.contains_key(&lru));
+        assert!(guard.by_session.contains_key("extra"));
+        drop(guard);
+        assert_eq!(sessions.check(&lru, VICTIM).await, SessionCheck::Mismatch);
     }
 
     #[tokio::test]
-    async fn test_token_at_cap_evicts_its_own_idle_binding_instead_of_locking_out() {
+    async fn test_token_at_cap_can_still_open_a_session_over_http() {
         let server = MockServer::start().await;
         mock_me(&server, 200).await;
         let sessions = SessionTokens::new();
-        // Idle past keep-alive plus slack (so rmcp has closed them) but within BINDING_TTL.
-        fill(
-            &sessions,
-            VICTIM,
-            MAX_SESSIONS_PER_TOKEN,
-            EVICTABLE_IDLE + Duration::from_secs(10),
-        )
-        .await;
+        fill(&sessions, VICTIM, MAX_SESSIONS_PER_TOKEN, Duration::ZERO).await;
         let resp = app_with(sessions.clone(), &server.uri())
             .oneshot(open_req("POST", VICTIM, None))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        // One evicted, one bound: still at the cap, never above it.
         assert_eq!(sessions.len().await, MAX_SESSIONS_PER_TOKEN);
-        // The longest-idle binding (index cap-1) was the one evicted.
         let guard = sessions.inner.read().await;
+        assert!(guard.by_session.contains_key(SESSION));
         assert!(
             !guard
                 .by_session
                 .contains_key(&format!("{VICTIM}-{}", MAX_SESSIONS_PER_TOKEN - 1))
         );
-        assert!(guard.by_session.contains_key(SESSION));
     }
 
     #[tokio::test]
     async fn test_eviction_never_touches_another_tokens_bindings() {
         let sessions = SessionTokens::new();
-        let idle = EVICTABLE_IDLE + Duration::from_secs(10);
-        fill(&sessions, VICTIM, MAX_SESSIONS_PER_TOKEN, idle).await;
-        fill(&sessions, ATTACKER, 3, idle).await;
-        assert_eq!(
+        fill(&sessions, VICTIM, MAX_SESSIONS_PER_TOKEN, Duration::ZERO).await;
+        // The other token's bindings are older than all of VICTIM's: LRU is per token.
+        fill(&sessions, ATTACKER, 3, Duration::from_secs(600)).await;
+        assert!(matches!(
             sessions.bind("new", VICTIM.to_string()).await,
-            BindOutcome::Bound
-        );
+            BindOutcome::BoundEvicting(id) if id.starts_with(VICTIM)
+        ));
         let guard = sessions.inner.read().await;
         assert_eq!(guard.per_token[ATTACKER].len(), 3);
         assert_eq!(guard.per_token[VICTIM].len(), MAX_SESSIONS_PER_TOKEN);
         assert!(guard.per_token[VICTIM].contains("new"));
+    }
+
+    #[tokio::test]
+    async fn test_rebinding_a_known_session_at_cap_evicts_nothing() {
+        let sessions = SessionTokens::new();
+        fill(&sessions, VICTIM, MAX_SESSIONS_PER_TOKEN, Duration::ZERO).await;
+        assert_eq!(
+            sessions
+                .bind(&format!("{VICTIM}-0"), VICTIM.to_string())
+                .await,
+            BindOutcome::Bound
+        );
+        assert_eq!(sessions.len().await, MAX_SESSIONS_PER_TOKEN);
     }
 
     #[tokio::test]
@@ -1510,33 +1460,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_binding_between_keep_alive_and_evictable_idle_is_not_evicted() {
-        let sessions = SessionTokens::new();
-        fill(
-            &sessions,
-            VICTIM,
-            MAX_SESSIONS_PER_TOKEN,
-            SESSION_KEEP_ALIVE + Duration::from_secs(10),
-        )
-        .await;
-        assert!(matches!(
-            sessions.bind("extra", VICTIM.to_string()).await,
-            BindOutcome::TokenFull(_)
-        ));
-        assert_eq!(sessions.len().await, MAX_SESSIONS_PER_TOKEN);
-    }
-
-    #[tokio::test]
-    async fn test_revoked_token_at_cap_gets_401_not_429() {
+    async fn test_revoked_token_at_cap_gets_401() {
         let server = MockServer::start().await;
         mock_me(&server, 401).await;
         let sessions = SessionTokens::new();
         fill(&sessions, VICTIM, MAX_SESSIONS_PER_TOKEN, Duration::ZERO).await;
-        let resp = app_with(sessions, &server.uri())
+        let resp = app_with(sessions.clone(), &server.uri())
             .oneshot(open_req("POST", VICTIM, None))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        // Nothing was evicted for a refused open.
+        assert_eq!(sessions.len().await, MAX_SESSIONS_PER_TOKEN);
     }
 
     #[tokio::test]
@@ -1556,32 +1491,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_bind_refusal_at_open_answers_429() {
+    async fn test_open_at_cap_closes_the_evicted_rmcp_session() {
         let server = MockServer::start().await;
         mock_me(&server, 200).await;
+        let manager = Arc::new(LocalSessionManager::default());
+        let (victim_id, _victim_transport) = manager.create_session().await.unwrap();
+        let (kept_id, _kept_transport) = manager.create_session().await.unwrap();
         let sessions = SessionTokens::new();
-        let auth = test_auth(sessions.clone(), &server.uri());
-        // Pre-fill cap-1 bindings so the pre-check passes; the inner handler binds one more
-        // before the middleware's own `bind`, which must then refuse and answer 429.
-        for i in 0..MAX_SESSIONS_PER_TOKEN - 1 {
-            assert_eq!(
-                sessions.bind(&format!("s-{i}"), VICTIM.to_string()).await,
-                BindOutcome::Bound
-            );
+        fill(
+            &sessions,
+            VICTIM,
+            MAX_SESSIONS_PER_TOKEN - 2,
+            Duration::ZERO,
+        )
+        .await;
+        {
+            let mut guard = sessions.inner.write().await;
+            for (id, idle) in [(&victim_id, 3600), (&kept_id, 1800)] {
+                guard.insert(
+                    id.to_string(),
+                    Binding {
+                        token: VICTIM.to_string(),
+                        last_seen: Instant::now() - Duration::from_secs(idle),
+                    },
+                );
+            }
         }
-        let racing = sessions.clone();
+        let auth = test_auth(sessions.clone(), &server.uri()).with_session_manager(manager.clone());
         let router = Router::new()
             .route(
                 "/",
-                post(move || {
-                    let racing = racing.clone();
-                    async move {
-                        racing.bind("racer", VICTIM.to_string()).await;
-                        let mut resp = Response::new(Body::empty());
-                        resp.headers_mut()
-                            .insert(HEADER_SESSION_ID, SESSION.parse().unwrap());
-                        resp
-                    }
+                post(|| async {
+                    let mut resp = Response::new(Body::empty());
+                    resp.headers_mut()
+                        .insert(HEADER_SESSION_ID, SESSION.parse().unwrap());
+                    resp
                 }),
             )
             .layer(middleware::from_fn_with_state(
@@ -1593,8 +1537,9 @@ mod tests {
             .oneshot(open_req("POST", VICTIM, None))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert!(resp.headers().contains_key(RETRY_AFTER));
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(!manager.has_session(&victim_id).await.unwrap());
+        assert!(manager.has_session(&kept_id).await.unwrap());
         assert_eq!(sessions.len().await, MAX_SESSIONS_PER_TOKEN);
     }
 
@@ -1708,11 +1653,11 @@ mod tests {
             }
             guard.last_prune = Some(Instant::now());
         }
-        assert_eq!(sessions.has_capacity(VICTIM).await, Capacity::TableFull);
+        assert_eq!(sessions.has_capacity().await, Capacity::TableFull);
         assert_eq!(sessions.len().await, MAX_TRACKED_SESSIONS);
         sessions.inner.write().await.last_prune =
             Some(Instant::now() - PRUNE_INTERVAL - Duration::from_secs(1));
-        assert_eq!(sessions.has_capacity(VICTIM).await, Capacity::Available);
+        assert_eq!(sessions.has_capacity().await, Capacity::Available);
         assert_eq!(sessions.len().await, 0);
     }
 

@@ -107,14 +107,17 @@ impl EngramoMcpServer {
 /// token. Extracted out of the session factory closure in `build_app` (`main.rs`) so it can be unit
 /// tested directly without going through axum/rmcp plumbing (rollout plan R8). Deliberately
 /// has **no** TTS parameter and never calls [`EngramoMcpServer::with_tts`] — see the `tts`
-/// module doc comment. Behaviour is otherwise identical to what the closure did before.
+/// module doc comment. The session's client shares `token`'s upstream limiter from `limits`
+/// with every other session of the same token.
 pub fn build_session_server(
     http: &crate::client::HardenedClient,
+    limits: &crate::client::UpstreamLimits,
     api_url: &str,
     token: &str,
     paid_ai_enabled: bool,
 ) -> EngramoMcpServer {
-    let client = EngramoClient::with_http(http.clone(), api_url, token);
+    let client = EngramoClient::with_http(http.clone(), api_url, token)
+        .with_limiter(limits.for_token(token));
     EngramoMcpServer::new(client, paid_ai_enabled)
 }
 
@@ -5660,7 +5663,13 @@ mod tests {
         let plain = EngramoMcpServer::new(EngramoClient::new("http://localhost", "t"), false);
         assert!(tool_names(&plain).contains(&"set_catalog_shadowing".to_string()));
         let http = EngramoClient::build_http_client();
-        let session = build_session_server(&http, "http://localhost", "session-token", false);
+        let session = build_session_server(
+            &http,
+            &crate::client::UpstreamLimits::new(),
+            "http://localhost",
+            "session-token",
+            false,
+        );
         assert!(tool_names(&session).contains(&"set_catalog_shadowing".to_string()));
     }
 
@@ -5668,7 +5677,13 @@ mod tests {
     fn test_sharing_tools_registered_and_annotated() {
         let plain = EngramoMcpServer::new(EngramoClient::new("http://localhost", "t"), false);
         let http = EngramoClient::build_http_client();
-        let session = build_session_server(&http, "http://localhost", "session-token", false);
+        let session = build_session_server(
+            &http,
+            &crate::client::UpstreamLimits::new(),
+            "http://localhost",
+            "session-token",
+            false,
+        );
         for server in [&plain, &session] {
             let names = tool_names(server);
             for n in ["share_catalog", "unshare_catalog", "list_catalog_shares"] {
@@ -5722,7 +5737,13 @@ mod tests {
             assert!(tool_names(&plain).contains(&"get_catalog_filter_options".to_string()));
         }
         let http = EngramoClient::build_http_client();
-        let session = build_session_server(&http, "http://localhost", "session-token", false);
+        let session = build_session_server(
+            &http,
+            &crate::client::UpstreamLimits::new(),
+            "http://localhost",
+            "session-token",
+            false,
+        );
         assert!(tool_names(&session).contains(&"get_catalog_filter_options".to_string()));
 
         let server = EngramoMcpServer::new(EngramoClient::new("http://localhost", "t"), false);
@@ -5797,7 +5818,13 @@ mod tests {
             assert!(tool_names(&plain).contains(&"get_subscription_usage".to_string()));
         }
         let http = EngramoClient::build_http_client();
-        let session = build_session_server(&http, "http://localhost", "session-token", false);
+        let session = build_session_server(
+            &http,
+            &crate::client::UpstreamLimits::new(),
+            "http://localhost",
+            "session-token",
+            false,
+        );
         assert!(tool_names(&session).contains(&"get_subscription_usage".to_string()));
     }
 
@@ -6551,7 +6578,13 @@ mod tests {
     #[test]
     fn test_local_tts_tools_absent_via_build_session_server_paid_ai_off() {
         let http = EngramoClient::build_http_client();
-        let server = build_session_server(&http, "http://localhost", "session-token", false);
+        let server = build_session_server(
+            &http,
+            &crate::client::UpstreamLimits::new(),
+            "http://localhost",
+            "session-token",
+            false,
+        );
         let names = tool_names(&server);
         for tool in LOCAL_TTS_TOOL_NAMES {
             assert!(
@@ -6565,7 +6598,13 @@ mod tests {
     #[test]
     fn test_local_tts_tools_absent_via_build_session_server_paid_ai_on() {
         let http = EngramoClient::build_http_client();
-        let server = build_session_server(&http, "http://localhost", "session-token", true);
+        let server = build_session_server(
+            &http,
+            &crate::client::UpstreamLimits::new(),
+            "http://localhost",
+            "session-token",
+            true,
+        );
         let names = tool_names(&server);
         for tool in LOCAL_TTS_TOOL_NAMES {
             assert!(
@@ -7613,6 +7652,7 @@ mod tests {
         ];
         let server = build_session_server(
             &EngramoClient::build_http_client(),
+            &crate::client::UpstreamLimits::new(),
             "http://localhost",
             "t",
             false,

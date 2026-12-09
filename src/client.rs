@@ -1,6 +1,10 @@
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder, Response};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::dto::{
@@ -112,6 +116,80 @@ pub struct EngramoClient {
     http: Client,
     base_url: String,
     api_token: String,
+    /// Caps this account's in-flight API requests (see [`MAX_CONCURRENT_UPSTREAM`]).
+    limiter: Arc<Semaphore>,
+}
+
+/// Most API requests one account may have in flight; the rest wait their turn. engram-api
+/// runs on a deliberately tiny database pool (2 connections per instance), so a burst of
+/// parallel tool calls (e.g. 40 `update_card`s in one turn) otherwise times out waiting for
+/// a connection and fails as 500s (#156). Queuing costs little: the API serializes them anyway.
+pub const MAX_CONCURRENT_UPSTREAM: usize = 4;
+
+/// Hands out one shared [`MAX_CONCURRENT_UPSTREAM`] limiter per bearer token, so in `http`
+/// mode every session of the same account (some clients open one per parallel tool call)
+/// shares a single cap. Keys are randomly keyed SipHash digests, never the raw token; entries
+/// are weak, so a limiter goes away with the last session using it.
+#[derive(Clone, Default)]
+pub struct UpstreamLimits {
+    inner: Arc<UpstreamLimitsInner>,
+}
+
+#[derive(Default)]
+struct UpstreamLimitsInner {
+    hasher: RandomState,
+    table: Mutex<LimitTable>,
+}
+
+#[derive(Default)]
+struct LimitTable {
+    by_token: HashMap<u64, Weak<Semaphore>>,
+    /// Size at which dead entries are next swept; doubles with the live count, so sweeping
+    /// stays amortized O(1) per insert.
+    prune_at: usize,
+}
+
+/// Smallest `LimitTable::prune_at`.
+const LIMIT_TABLE_MIN_PRUNE: usize = 1024;
+
+impl UpstreamLimits {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The limiter shared by every client of `token`, created on first use.
+    pub fn for_token(&self, token: &str) -> Arc<Semaphore> {
+        let key = self.inner.hasher.hash_one(token);
+        let mut table = self
+            .inner
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(limiter) = table.by_token.get(&key).and_then(Weak::upgrade) {
+            return limiter;
+        }
+        if table.by_token.len() >= table.prune_at.max(LIMIT_TABLE_MIN_PRUNE) {
+            table.by_token.retain(|_, w| w.strong_count() > 0);
+            table.prune_at = 2 * table.by_token.len();
+        }
+        let limiter = new_limiter();
+        table.by_token.insert(key, Arc::downgrade(&limiter));
+        limiter
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.inner
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .by_token
+            .len()
+    }
+}
+
+fn new_limiter() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(MAX_CONCURRENT_UPSTREAM))
 }
 
 /// Connect timeout for requests to the Engramo REST API. Kept shorter than the overall
@@ -178,7 +256,28 @@ impl EngramoClient {
             http: http.0,
             base_url: base_url.into(),
             api_token: api_token.into(),
+            limiter: new_limiter(),
         }
+    }
+
+    /// Replaces this client's own limiter with a shared one (`http` mode: one per token,
+    /// from [`UpstreamLimits::for_token`]).
+    #[must_use]
+    pub fn with_limiter(mut self, limiter: Arc<Semaphore>) -> Self {
+        self.limiter = limiter;
+        self
+    }
+
+    /// Sends `req` once a [`MAX_CONCURRENT_UPSTREAM`] slot is free. The slot is held until
+    /// the response headers arrive, by which point the API has done its database work.
+    async fn send(&self, req: RequestBuilder) -> Result<Response, ApiError> {
+        // The semaphore is never closed, so `acquire` cannot fail.
+        let _permit = self
+            .limiter
+            .acquire()
+            .await
+            .map_err(|_| ApiError::Internal)?;
+        Ok(req.send().await?)
     }
 
     fn url(&self, path: &str) -> String {
@@ -210,10 +309,11 @@ impl EngramoClient {
 
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
         let resp = self
-            .http
-            .get(self.url(path))
-            .header("X-Api-Key", &self.api_token)
-            .send()
+            .send(
+                self.http
+                    .get(self.url(path))
+                    .header("X-Api-Key", &self.api_token),
+            )
             .await?;
         self.deserialize(resp).await
     }
@@ -224,11 +324,12 @@ impl EngramoClient {
         params: &[(&str, String)],
     ) -> Result<T, ApiError> {
         let resp = self
-            .http
-            .get(self.url(path))
-            .header("X-Api-Key", &self.api_token)
-            .query(params)
-            .send()
+            .send(
+                self.http
+                    .get(self.url(path))
+                    .header("X-Api-Key", &self.api_token)
+                    .query(params),
+            )
             .await?;
         self.deserialize(resp).await
     }
@@ -239,11 +340,12 @@ impl EngramoClient {
         body: &B,
     ) -> Result<T, ApiError> {
         let resp = self
-            .http
-            .post(self.url(path))
-            .header("X-Api-Key", &self.api_token)
-            .json(body)
-            .send()
+            .send(
+                self.http
+                    .post(self.url(path))
+                    .header("X-Api-Key", &self.api_token)
+                    .json(body),
+            )
             .await?;
         self.deserialize(resp).await
     }
@@ -254,11 +356,12 @@ impl EngramoClient {
         body: &B,
     ) -> Result<(), ApiError> {
         let resp = self
-            .http
-            .post(self.url(path))
-            .header("X-Api-Key", &self.api_token)
-            .json(body)
-            .send()
+            .send(
+                self.http
+                    .post(self.url(path))
+                    .header("X-Api-Key", &self.api_token)
+                    .json(body),
+            )
             .await?;
         if resp.status().is_success() {
             Ok(())
@@ -269,10 +372,11 @@ impl EngramoClient {
 
     async fn post_void(&self, path: &str) -> Result<(), ApiError> {
         let resp = self
-            .http
-            .post(self.url(path))
-            .header("X-Api-Key", &self.api_token)
-            .send()
+            .send(
+                self.http
+                    .post(self.url(path))
+                    .header("X-Api-Key", &self.api_token),
+            )
             .await?;
         if resp.status().is_success() {
             Ok(())
@@ -287,21 +391,23 @@ impl EngramoClient {
         body: &B,
     ) -> Result<T, ApiError> {
         let resp = self
-            .http
-            .patch(self.url(path))
-            .header("X-Api-Key", &self.api_token)
-            .json(body)
-            .send()
+            .send(
+                self.http
+                    .patch(self.url(path))
+                    .header("X-Api-Key", &self.api_token)
+                    .json(body),
+            )
             .await?;
         self.deserialize(resp).await
     }
 
     async fn delete_ok(&self, path: &str) -> Result<(), ApiError> {
         let resp = self
-            .http
-            .delete(self.url(path))
-            .header("X-Api-Key", &self.api_token)
-            .send()
+            .send(
+                self.http
+                    .delete(self.url(path))
+                    .header("X-Api-Key", &self.api_token),
+            )
             .await?;
         if resp.status().is_success() {
             Ok(())
@@ -664,11 +770,12 @@ impl EngramoClient {
         let form = reqwest::multipart::Form::new().part("file", part);
 
         let resp = self
-            .http
-            .post(self.url("/media"))
-            .header("X-Api-Key", &self.api_token)
-            .multipart(form)
-            .send()
+            .send(
+                self.http
+                    .post(self.url("/media"))
+                    .header("X-Api-Key", &self.api_token)
+                    .multipart(form),
+            )
             .await?;
         let parsed: UploadMediaResponseDto = self.deserialize(resp).await?;
         parsed
@@ -765,11 +872,12 @@ impl EngramoClient {
             .part("content_file", content_part);
 
         let resp = self
-            .http
-            .post(self.url(&format!("/catalogs/translate-batch-import/{target_lang}")))
-            .header("X-Api-Key", &self.api_token)
-            .multipart(form)
-            .send()
+            .send(
+                self.http
+                    .post(self.url(&format!("/catalogs/translate-batch-import/{target_lang}")))
+                    .header("X-Api-Key", &self.api_token)
+                    .multipart(form),
+            )
             .await?;
         self.deserialize(resp).await
     }
@@ -1119,6 +1227,110 @@ mod tests {
             .await;
         let me = client(&server.uri()).get_me().await.unwrap();
         assert_eq!(me.user_id.to_string(), id);
+    }
+
+    // ── upstream concurrency limit (#156) ────────────────────────────────────
+
+    async fn me_server() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"user_id": "11111111-2222-3333-4444-555555555555"})),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn session_client(uri: &str, limits: &UpstreamLimits, token: &str) -> EngramoClient {
+        EngramoClient::with_http(EngramoClient::build_http_client(), uri, token)
+            .with_limiter(limits.for_token(token))
+    }
+
+    #[test]
+    fn test_upstream_limits_share_one_limiter_per_token() {
+        let limits = UpstreamLimits::new();
+        let a1 = limits.for_token("engramo_a");
+        let a2 = limits.for_token("engramo_a");
+        let b = limits.for_token("engramo_b");
+        assert!(Arc::ptr_eq(&a1, &a2));
+        assert!(!Arc::ptr_eq(&a1, &b));
+        assert_eq!(a1.available_permits(), MAX_CONCURRENT_UPSTREAM);
+    }
+
+    #[test]
+    fn test_upstream_limits_forget_tokens_without_live_sessions() {
+        let limits = UpstreamLimits::new();
+        let first = limits.for_token("engramo_a");
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        assert!(weak.upgrade().is_none());
+        // Dead entries are swept, so the table stays bounded under churn.
+        for i in 0..5 * LIMIT_TABLE_MIN_PRUNE {
+            drop(limits.for_token(&format!("engramo_{i}")));
+        }
+        assert!(
+            limits.len() <= LIMIT_TABLE_MIN_PRUNE + 1,
+            "{}",
+            limits.len()
+        );
+        // A live limiter survives a sweep and is handed out again.
+        let kept = limits.for_token("engramo_kept");
+        for i in 0..2 * LIMIT_TABLE_MIN_PRUNE {
+            drop(limits.for_token(&format!("engramo_x{i}")));
+        }
+        assert!(Arc::ptr_eq(&kept, &limits.for_token("engramo_kept")));
+    }
+
+    #[tokio::test]
+    async fn test_request_waits_while_the_tokens_slots_are_taken() {
+        let server = me_server().await;
+        let limits = UpstreamLimits::new();
+        // Two sessions of the same token: a third party holds every slot of that token.
+        let held = limits
+            .for_token("engramo_a")
+            .acquire_many_owned(MAX_CONCURRENT_UPSTREAM as u32)
+            .await
+            .unwrap();
+        let a = session_client(&server.uri(), &limits, "engramo_a");
+        let blocked = tokio::time::timeout(Duration::from_millis(200), a.get_me()).await;
+        assert!(blocked.is_err(), "request must queue, not run");
+        assert!(server.received_requests().await.unwrap().is_empty());
+        // Another account is unaffected.
+        let b = session_client(&server.uri(), &limits, "engramo_b");
+        tokio::time::timeout(Duration::from_secs(5), b.get_me())
+            .await
+            .expect("other token must not wait")
+            .unwrap();
+        // Once a slot frees up, the queued request goes through.
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), a.get_me())
+            .await
+            .expect("must proceed after release")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_parallel_requests_beyond_the_limit_all_succeed() {
+        let server = me_server().await;
+        let limits = UpstreamLimits::new();
+        let mut calls = tokio::task::JoinSet::new();
+        for _ in 0..4 * MAX_CONCURRENT_UPSTREAM {
+            let c = session_client(&server.uri(), &limits, "engramo_a");
+            calls.spawn(async move { c.get_me().await });
+        }
+        let mut ok = 0;
+        while let Some(r) = calls.join_next().await {
+            r.unwrap().unwrap();
+            ok += 1;
+        }
+        assert_eq!(ok, 4 * MAX_CONCURRENT_UPSTREAM);
+        assert_eq!(
+            limits.for_token("engramo_a").available_permits(),
+            MAX_CONCURRENT_UPSTREAM
+        );
     }
 
     #[tokio::test]
