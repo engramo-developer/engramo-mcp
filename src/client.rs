@@ -199,7 +199,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Overall per-request timeout (connect + send + receive). Without this, a slow or
 /// hung upstream stalls the tool call indefinitely — in `http` mode that pins the
 /// session task and its connection until the client gives up.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a call waits for a free [`MAX_CONCURRENT_UPSTREAM`] slot before failing with
+/// [`ApiError::Busy`]. Without it a deep queue (every session of one token shares the slots)
+/// would pin the call's task, arguments and connection far past any single request timeout,
+/// and the MCP client's own timeout would fire first with no actionable message.
+pub(crate) const UPSTREAM_QUEUE_WAIT: Duration = Duration::from_secs(60);
 
 /// A `reqwest::Client` built by [`EngramoClient::build_http_client`] — the only way to
 /// construct one outside this module, so [`EngramoClient::with_http`] can never be handed a
@@ -271,12 +276,14 @@ impl EngramoClient {
     /// Sends `req` once a [`MAX_CONCURRENT_UPSTREAM`] slot is free. The slot is held until
     /// the response headers arrive, by which point the API has done its database work.
     async fn send(&self, req: RequestBuilder) -> Result<Response, ApiError> {
-        // The semaphore is never closed, so `acquire` cannot fail.
-        let _permit = self
-            .limiter
-            .acquire()
-            .await
-            .map_err(|_| ApiError::Internal)?;
+        let _permit = match tokio::time::timeout(UPSTREAM_QUEUE_WAIT, self.limiter.acquire()).await
+        {
+            Ok(Ok(permit)) => permit,
+            // The semaphore is never closed, so `acquire` cannot fail.
+            Ok(Err(_)) => return Err(ApiError::Internal),
+            // Nothing was sent, so the caller may safely retry.
+            Err(_) => return Err(ApiError::Busy),
+        };
         Ok(req.send().await?)
     }
 
@@ -1327,6 +1334,115 @@ mod tests {
             ok += 1;
         }
         assert_eq!(ok, 4 * MAX_CONCURRENT_UPSTREAM);
+        assert_eq!(
+            limits.for_token("engramo_a").available_permits(),
+            MAX_CONCURRENT_UPSTREAM
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_request_fails_with_busy_when_no_slot_frees_up_in_time() {
+        let limits = UpstreamLimits::new();
+        let _held = limits
+            .for_token("engramo_a")
+            .acquire_many_owned(MAX_CONCURRENT_UPSTREAM as u32)
+            .await
+            .unwrap();
+        // No server needed: the request must never be sent.
+        let c = session_client("http://127.0.0.1:1", &limits, "engramo_a");
+        let err = c.get_me().await.unwrap_err();
+        assert!(matches!(err, ApiError::Busy), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn test_mutating_requests_also_wait_for_a_limiter_slot() {
+        let server = MockServer::start().await; // no mocks: nothing may arrive
+        let limits = UpstreamLimits::new();
+        let held = limits
+            .for_token("engramo_a")
+            .acquire_many_owned(MAX_CONCURRENT_UPSTREAM as u32)
+            .await
+            .unwrap();
+        let c = session_client(&server.uri(), &limits, "engramo_a");
+        let short = Duration::from_millis(200);
+        let id = Uuid::new_v4();
+        let update = UpdateCardRequest {
+            catalog_ids: vec![id],
+            order_number: 0,
+            face: None,
+            back: None,
+            version: 1,
+        };
+        // PATCH
+        assert!(
+            tokio::time::timeout(short, c.update_card(id, &update))
+                .await
+                .is_err()
+        );
+        // DELETE
+        assert!(
+            tokio::time::timeout(short, c.delete_card(id, id))
+                .await
+                .is_err()
+        );
+        // multipart POST
+        assert!(
+            tokio::time::timeout(short, c.upload_media(vec![1, 2, 3], "a.png", "image/png"))
+                .await
+                .is_err()
+        );
+        // body-less POST
+        assert!(
+            tokio::time::timeout(short, c.add_card_to_learning(id))
+                .await
+                .is_err()
+        );
+        // JSON POST
+        assert!(
+            tokio::time::timeout(
+                short,
+                c.create_catalog_with_cards(&CreateCatalogWithCardsApiRequest::default())
+            )
+            .await
+            .is_err()
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+        drop(held);
+    }
+
+    #[test]
+    fn test_default_client_has_its_own_limiter_shared_by_clones() {
+        let c = EngramoClient::new("http://localhost", "t");
+        let c2 = c.clone();
+        assert!(Arc::ptr_eq(&c.limiter, &c2.limiter));
+        assert_eq!(c.limiter.available_permits(), MAX_CONCURRENT_UPSTREAM);
+        let other = EngramoClient::new("http://localhost", "t");
+        assert!(!Arc::ptr_eq(&c.limiter, &other.limiter));
+    }
+
+    #[tokio::test]
+    async fn test_failed_requests_release_their_limiter_slot() {
+        // Network failure: a server that is gone by the time we call it.
+        let dead = MockServer::start().await;
+        let dead_uri = dead.uri();
+        drop(dead);
+        // 5xx response.
+        let five_hundred = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&five_hundred)
+            .await;
+        let limits = UpstreamLimits::new();
+        for uri in [dead_uri, five_hundred.uri()] {
+            let c = session_client(&uri, &limits, "engramo_a");
+            for _ in 0..2 * MAX_CONCURRENT_UPSTREAM {
+                let r = tokio::time::timeout(Duration::from_secs(10), c.get_me())
+                    .await
+                    .expect("must not hang on a leaked slot");
+                assert!(r.is_err());
+            }
+        }
         assert_eq!(
             limits.for_token("engramo_a").available_permits(),
             MAX_CONCURRENT_UPSTREAM

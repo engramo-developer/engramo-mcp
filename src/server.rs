@@ -6575,6 +6575,50 @@ mod tests {
         assert!(server.tts.is_some());
     }
 
+    #[tokio::test]
+    async fn test_build_session_server_shares_the_tokens_upstream_limiter() {
+        use std::time::Duration;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"user_id": "11111111-2222-3333-4444-555555555555"}),
+            ))
+            .mount(&server)
+            .await;
+        let http = EngramoClient::build_http_client();
+        let limits = crate::client::UpstreamLimits::new();
+        let a = build_session_server(&http, &limits, &server.uri(), "engramo_a", false);
+        let b = build_session_server(&http, &limits, &server.uri(), "engramo_b", false);
+        // Take every slot of token A from outside the session.
+        let held = limits
+            .for_token("engramo_a")
+            .acquire_many_owned(crate::client::MAX_CONCURRENT_UPSTREAM as u32)
+            .await
+            .unwrap();
+        // Session A's client must queue: no request reaches the mock.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), a.client.get_me())
+                .await
+                .is_err()
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+        // Session B (another token) is unaffected.
+        tokio::time::timeout(Duration::from_secs(5), b.client.get_me())
+            .await
+            .unwrap()
+            .unwrap();
+        // A proceeds once a slot frees.
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), a.client.get_me())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     #[test]
     fn test_local_tts_tools_absent_via_build_session_server_paid_ai_off() {
         let http = EngramoClient::build_http_client();
