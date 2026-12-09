@@ -77,7 +77,7 @@ const PRESSURE_TTL: Duration =
     Duration::from_secs(SESSION_KEEP_ALIVE.as_secs() + EVICT_CLOSE_MIN_IDLE.as_secs());
 
 /// An evicted session is closed in rmcp only when it has been idle at least this long.
-/// One upstream call ends within `UPSTREAM_QUEUE_WAIT + REQUEST_TIMEOUT` (90 s); 4 min leaves
+/// One upstream call ends within `UPSTREAM_QUEUE_WAIT + REQUEST_TIMEOUT` (55 s); 4 min leaves
 /// room for tool calls making several sequential upstream calls. Closing earlier would end
 /// that call's stream without a result.
 const EVICT_CLOSE_MIN_IDLE: Duration = Duration::from_secs(4 * 60);
@@ -437,13 +437,13 @@ impl Table {
 
     /// The session of `token` used least recently. The scan is bounded by
     /// `MAX_SESSIONS_PER_TOKEN`.
-    fn oldest_of(&self, token: &str) -> Option<&String> {
+    fn oldest_of(&self, token: &str) -> Option<(String, Duration)> {
         self.per_token
             .get(token)?
             .iter()
             .filter_map(|id| self.by_session.get_key_value(id))
             .min_by_key(|(_, b)| b.last_seen)
-            .map(|(id, _)| id)
+            .map(|(id, b)| (id.clone(), b.last_seen.elapsed()))
     }
 
     /// Read-only: can a new session be tracked? A token at its own cap always can,
@@ -490,9 +490,8 @@ impl SessionTokens {
                 return BindOutcome::TableFull;
             }
             if guard.count_of(&token) >= MAX_SESSIONS_PER_TOKEN
-                && let Some(victim) = guard.oldest_of(&token).cloned()
+                && let Some((victim, idle)) = guard.oldest_of(&token)
             {
-                let idle = guard.by_session[&victim].last_seen.elapsed();
                 guard.remove(&victim);
                 let wait = guard.reserve_close(&token, idle);
                 evicted = Some((victim, wait));
@@ -1503,6 +1502,74 @@ mod tests {
         let guard = sessions.inner.read().await;
         assert!(guard.pending_total <= MAX_SESSIONS_PER_TOKEN);
         assert!(guard.by_session.len() + guard.pending_total <= 2 * MAX_SESSIONS_PER_TOKEN);
+    }
+
+    #[tokio::test]
+    async fn test_pending_closes_count_toward_the_table_cap() {
+        let sessions = SessionTokens::new();
+        {
+            let mut guard = sessions.inner.write().await;
+            for i in 0..MAX_TRACKED_SESSIONS - 1 {
+                guard.insert(
+                    format!("s-{i}"),
+                    Binding {
+                        token: format!("engramo_o{i}"),
+                        last_seen: Instant::now(),
+                    },
+                );
+            }
+            guard.pending_close.insert(VICTIM.to_string(), 1);
+            guard.pending_total = 1;
+            guard.last_prune = Some(Instant::now()); // keep has_capacity from pruning
+        }
+        assert_eq!(sessions.has_capacity().await, Capacity::TableFull);
+        assert_eq!(
+            sessions.bind("fresh", ATTACKER.to_string()).await,
+            BindOutcome::TableFull
+        );
+        // Freeing the pending slot restores capacity.
+        sessions.release_pending(VICTIM).await;
+        assert_eq!(sessions.has_capacity().await, Capacity::Available);
+    }
+
+    #[tokio::test]
+    async fn test_eviction_past_the_pending_cap_closes_immediately() {
+        let sessions = SessionTokens::new();
+        fill(&sessions, VICTIM, MAX_SESSIONS_PER_TOKEN, Duration::ZERO).await;
+        {
+            let mut guard = sessions.inner.write().await;
+            guard
+                .pending_close
+                .insert(VICTIM.to_string(), MAX_SESSIONS_PER_TOKEN);
+            guard.pending_total = MAX_SESSIONS_PER_TOKEN;
+        }
+        let BindOutcome::BoundEvicting(_, wait) = sessions.bind("extra", VICTIM.to_string()).await
+        else {
+            panic!("expected eviction");
+        };
+        assert!(wait.is_zero());
+        assert_eq!(
+            sessions.inner.read().await.pending_total,
+            MAX_SESSIONS_PER_TOKEN
+        );
+    }
+
+    #[tokio::test]
+    async fn test_release_pending_removes_entry_and_ignores_unknown_token() {
+        let sessions = SessionTokens::new();
+        sessions.release_pending(VICTIM).await; // nothing pending: must not panic or underflow
+        assert_eq!(sessions.inner.read().await.pending_total, 0);
+        {
+            let mut guard = sessions.inner.write().await;
+            guard.pending_close.insert(VICTIM.to_string(), 2);
+            guard.pending_total = 2;
+        }
+        sessions.release_pending(VICTIM).await;
+        assert_eq!(sessions.inner.read().await.pending_close[VICTIM], 1);
+        sessions.release_pending(VICTIM).await;
+        let guard = sessions.inner.read().await;
+        assert!(!guard.pending_close.contains_key(VICTIM));
+        assert_eq!(guard.pending_total, 0);
     }
 
     async fn fill(sessions: &SessionTokens, token: &str, n: usize, idle: Duration) {

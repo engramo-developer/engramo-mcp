@@ -141,8 +141,9 @@ pub enum ApiError {
     #[error("The Engramo API did not finish responding in time ({0}). Please try again later.")]
     Timeout(&'static str),
 
-    /// No slot in the per-account upstream request limiter freed up in time (see
-    /// `client::MAX_CONCURRENT_UPSTREAM`). Nothing was sent upstream, so a retry is safe.
+    /// The per-account upstream limiter is saturated: either its wait queue is full
+    /// (`client::MAX_QUEUED_UPSTREAM`) or no slot freed up within `client::UPSTREAM_QUEUE_WAIT`.
+    /// Nothing was sent upstream, so a retry is safe.
     #[error(
         "Too many Engramo requests are in progress for this account; nothing was sent. Retry this call, or send fewer calls in parallel."
     )]

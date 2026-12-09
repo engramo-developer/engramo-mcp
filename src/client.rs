@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -117,7 +118,7 @@ pub struct EngramoClient {
     base_url: String,
     api_token: String,
     /// Caps this account's in-flight API requests (see [`MAX_CONCURRENT_UPSTREAM`]).
-    limiter: Arc<Semaphore>,
+    limiter: Arc<Limiter>,
 }
 
 /// Most API requests one account may have in flight; the rest wait their turn. engram-api
@@ -143,7 +144,7 @@ struct UpstreamLimitsInner {
 
 #[derive(Default)]
 struct LimitTable {
-    by_token: HashMap<u64, Weak<Semaphore>>,
+    by_token: HashMap<u64, Weak<Limiter>>,
     /// Size at which dead entries are next swept; doubles with the live count, so sweeping
     /// stays amortized O(1) per insert.
     prune_at: usize,
@@ -158,7 +159,7 @@ impl UpstreamLimits {
     }
 
     /// The limiter shared by every client of `token`, created on first use.
-    pub fn for_token(&self, token: &str) -> Arc<Semaphore> {
+    pub fn for_token(&self, token: &str) -> Arc<Limiter> {
         let key = self.inner.hasher.hash_one(token);
         let mut table = self
             .inner
@@ -188,8 +189,54 @@ impl UpstreamLimits {
     }
 }
 
-fn new_limiter() -> Arc<Semaphore> {
-    Arc::new(Semaphore::new(MAX_CONCURRENT_UPSTREAM))
+/// Most calls that may wait for a slot of one limiter; further calls fail fast with
+/// [`ApiError::Busy`] so queued request bodies cannot pile up in memory.
+pub(crate) const MAX_QUEUED_UPSTREAM: usize = 16 * MAX_CONCURRENT_UPSTREAM;
+
+/// Largest parallel burst one turn is expected to send (#156: ~40 `update_card`s).
+const EXPECTED_BURST: usize = 40;
+const _: () = assert!(MAX_CONCURRENT_UPSTREAM + MAX_QUEUED_UPSTREAM >= EXPECTED_BURST);
+
+/// The [`MAX_CONCURRENT_UPSTREAM`] slots of one account plus a count of calls waiting for one.
+pub struct Limiter {
+    sem: Arc<Semaphore>,
+    waiting: AtomicUsize,
+}
+
+impl Limiter {
+    #[cfg(test)]
+    pub(crate) fn available_permits(&self) -> usize {
+        self.sem.available_permits()
+    }
+
+    /// Takes every slot; the returned guard keeps the limiter alive too, so the shared
+    /// table entry (weak) does not vanish while the slots are held.
+    #[cfg(test)]
+    pub(crate) async fn hold_all(
+        self: Arc<Self>,
+    ) -> (Arc<Self>, tokio::sync::OwnedSemaphorePermit) {
+        let permit = Arc::clone(&self.sem)
+            .acquire_many_owned(MAX_CONCURRENT_UPSTREAM as u32)
+            .await
+            .unwrap();
+        (self, permit)
+    }
+}
+
+/// Decrements the waiter count when a queued call stops waiting.
+struct WaitGuard<'a>(&'a AtomicUsize);
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn new_limiter() -> Arc<Limiter> {
+    Arc::new(Limiter {
+        sem: Arc::new(Semaphore::new(MAX_CONCURRENT_UPSTREAM)),
+        waiting: AtomicUsize::new(0),
+    })
 }
 
 /// Connect timeout for requests to the Engramo REST API. Kept shorter than the overall
@@ -204,7 +251,11 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// [`ApiError::Busy`]. Without it a deep queue (every session of one token shares the slots)
 /// would pin the call's task, arguments and connection far past any single request timeout,
 /// and the MCP client's own timeout would fire first with no actionable message.
-pub(crate) const UPSTREAM_QUEUE_WAIT: Duration = Duration::from_secs(60);
+pub(crate) const UPSTREAM_QUEUE_WAIT: Duration = Duration::from_secs(25);
+const _: () = assert!(
+    UPSTREAM_QUEUE_WAIT.as_secs() + REQUEST_TIMEOUT.as_secs() < 60,
+    "a queued call must finish (or fail with Busy) before a typical 60 s MCP client timeout"
+);
 
 /// A `reqwest::Client` built by [`EngramoClient::build_http_client`] — the only way to
 /// construct one outside this module, so [`EngramoClient::with_http`] can never be handed a
@@ -268,7 +319,7 @@ impl EngramoClient {
     /// Replaces this client's own limiter with a shared one (`http` mode: one per token,
     /// from [`UpstreamLimits::for_token`]).
     #[must_use]
-    pub fn with_limiter(mut self, limiter: Arc<Semaphore>) -> Self {
+    pub fn with_limiter(mut self, limiter: Arc<Limiter>) -> Self {
         self.limiter = limiter;
         self
     }
@@ -276,8 +327,15 @@ impl EngramoClient {
     /// Sends `req` once a [`MAX_CONCURRENT_UPSTREAM`] slot is free. The slot is held until
     /// the response headers arrive, by which point the API has done its database work.
     async fn send(&self, req: RequestBuilder) -> Result<Response, ApiError> {
-        let _permit = match tokio::time::timeout(UPSTREAM_QUEUE_WAIT, self.limiter.acquire()).await
-        {
+        let queued = self.limiter.waiting.fetch_add(1, Ordering::AcqRel);
+        let guard = WaitGuard(&self.limiter.waiting);
+        if queued >= MAX_QUEUED_UPSTREAM {
+            // Nothing was sent, so the caller may safely retry.
+            return Err(ApiError::Busy);
+        }
+        let acquired = tokio::time::timeout(UPSTREAM_QUEUE_WAIT, self.limiter.sem.acquire()).await;
+        drop(guard);
+        let _permit = match acquired {
             Ok(Ok(permit)) => permit,
             // The semaphore is never closed, so `acquire` cannot fail.
             Ok(Err(_)) => return Err(ApiError::Internal),
@@ -1296,11 +1354,7 @@ mod tests {
         let server = me_server().await;
         let limits = UpstreamLimits::new();
         // Two sessions of the same token: a third party holds every slot of that token.
-        let held = limits
-            .for_token("engramo_a")
-            .acquire_many_owned(MAX_CONCURRENT_UPSTREAM as u32)
-            .await
-            .unwrap();
+        let held = limits.for_token("engramo_a").hold_all().await;
         let a = session_client(&server.uri(), &limits, "engramo_a");
         let blocked = tokio::time::timeout(Duration::from_millis(200), a.get_me()).await;
         assert!(blocked.is_err(), "request must queue, not run");
@@ -1321,13 +1375,36 @@ mod tests {
 
     #[tokio::test]
     async fn test_parallel_requests_beyond_the_limit_all_succeed() {
-        let server = me_server().await;
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"user_id": "11111111-2222-3333-4444-555555555555"}))
+                    .set_delay(Duration::from_secs(1)),
+            )
+            .mount(&server)
+            .await;
         let limits = UpstreamLimits::new();
         let mut calls = tokio::task::JoinSet::new();
         for _ in 0..4 * MAX_CONCURRENT_UPSTREAM {
             let c = session_client(&server.uri(), &limits, "engramo_a");
             calls.spawn(async move { c.get_me().await });
         }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while server.received_requests().await.unwrap().len() < MAX_CONCURRENT_UPSTREAM {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "first batch never arrived"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(limits.for_token("engramo_a").available_permits(), 0);
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            MAX_CONCURRENT_UPSTREAM
+        );
         let mut ok = 0;
         while let Some(r) = calls.join_next().await {
             r.unwrap().unwrap();
@@ -1341,13 +1418,37 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn test_calls_beyond_the_queue_cap_fail_fast_with_busy() {
+        let limits = UpstreamLimits::new();
+        let _held = limits.for_token("engramo_a").hold_all().await;
+        // No server: nothing may be sent.
+        let mut calls = tokio::task::JoinSet::new();
+        for _ in 0..MAX_QUEUED_UPSTREAM {
+            let c = session_client("http://127.0.0.1:1", &limits, "engramo_a");
+            calls.spawn(async move { c.get_me().await });
+        }
+        tokio::task::yield_now().await;
+        let extra = session_client("http://127.0.0.1:1", &limits, "engramo_a");
+        // Fails immediately, without advancing the paused clock to the queue timeout.
+        let err = extra.get_me().await.unwrap_err();
+        assert!(matches!(err, ApiError::Busy), "{err:?}");
+        // The queued calls still time out with Busy, and the waiter count returns to zero.
+        while let Some(r) = calls.join_next().await {
+            assert!(matches!(r.unwrap().unwrap_err(), ApiError::Busy));
+        }
+        assert_eq!(
+            limits
+                .for_token("engramo_a")
+                .waiting
+                .load(Ordering::Acquire),
+            0
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn test_request_fails_with_busy_when_no_slot_frees_up_in_time() {
         let limits = UpstreamLimits::new();
-        let _held = limits
-            .for_token("engramo_a")
-            .acquire_many_owned(MAX_CONCURRENT_UPSTREAM as u32)
-            .await
-            .unwrap();
+        let _held = limits.for_token("engramo_a").hold_all().await;
         // No server needed: the request must never be sent.
         let c = session_client("http://127.0.0.1:1", &limits, "engramo_a");
         let err = c.get_me().await.unwrap_err();
@@ -1358,11 +1459,7 @@ mod tests {
     async fn test_mutating_requests_also_wait_for_a_limiter_slot() {
         let server = MockServer::start().await; // no mocks: nothing may arrive
         let limits = UpstreamLimits::new();
-        let held = limits
-            .for_token("engramo_a")
-            .acquire_many_owned(MAX_CONCURRENT_UPSTREAM as u32)
-            .await
-            .unwrap();
+        let held = limits.for_token("engramo_a").hold_all().await;
         let c = session_client(&server.uri(), &limits, "engramo_a");
         let short = Duration::from_millis(200);
         let id = Uuid::new_v4();
@@ -1422,10 +1519,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_failed_requests_release_their_limiter_slot() {
-        // Network failure: a server that is gone by the time we call it.
-        let dead = MockServer::start().await;
-        let dead_uri = dead.uri();
-        drop(dead);
+        // Network failure: nothing listens on port 1. (A dropped MockServer's port can be
+        // reused by a concurrently running test's mock, which then sees this stray request.)
+        let dead_uri = "http://127.0.0.1:1".to_string();
         // 5xx response.
         let five_hundred = MockServer::start().await;
         Mock::given(method("GET"))

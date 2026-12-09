@@ -4,7 +4,7 @@
 //! and returns it as plain JSON text so the LLM can inject it into context.
 //!
 //! Available resources:
-//!   engramo://card-schema           — CardContent JSON schema, validation rules, 4 examples
+//!   engramo://card-schema           — CardContent JSON schema, validation rules, annotated examples
 //!   engramo://catalogs              — all catalogs (id, name, card_count)
 //!   engramo://learning/due          — due cards for today (card_id, face_text)
 //!   engramo://learning/stats        — learning stats (due_count, total_count)
@@ -93,6 +93,81 @@ Rich-text validation rules (CRITICAL):
   R4. Concatenation of all span.text values must equal `text` exactly (character-for-character).
   R5. If no styling is needed, omit `richText` entirely.
 
+=== Markup (Markdown) — structured card sides ===
+Use `markup` (instead of `richText`) when a side needs STRUCTURE: code blocks, lists, tables,
+headings, media links. Use `richText` when it needs colour or font size. One format per side.
+
+Envelope (face and back each take one):
+  \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1, \"source\": \"<the Markdown>\" }
+  format         String  lowercase id. Today ONLY \"markdown\" is accepted on write; any other
+                         value is rejected with UNSUPPORTED_FORMAT. (Cards you read may carry
+                         other formats; pass them through unchanged.)
+  formatVersion  int     1 for markdown (defaults to 1 when omitted). Version 2 is not accepted yet.
+  source         String  the Markdown text, <= 16 KB.
+`markup` is replaced or cleared as a whole object, never merged field by field. The server
+derives `text` (plain and speech version) from it and returns it.
+
+Markdown v1 cheat-sheet (supported):
+  - paragraphs (blank line); a single newline is a line break
+  - *italic*, _italic_, **bold**, ~~strike~~, `inline code`
+  - fenced code blocks (```lang) and indented code blocks
+  - headings # ## ### (#### to ###### render as ###)
+  - lists with -, * or 1. (nesting <= 4 levels; [ ] task lists are plain text); blockquotes with >
+  - GFM tables (<= 20 rows x 6 columns); horizontal rule ---
+  - links [text](https://...), autolinks and bare https URLs (<= 2048 bytes): tappable, open in the
+    system browser; media links (R9) play instead; http:, mailto: and # links stay plain text
+  - images ![alt](media:<uuid>) of the user's own uploaded images: an image chip, tap = full screen (R10)
+  - CommonMark escapes (\\*, \\#, ...)
+  - HTML formatting tags, attribute-free and properly closed: <b> <strong> <i> <em> <u> <s>
+    <del> <sub> <sup> <mark> <small> <br>
+Code-fence languages (anything else = plain monospace, no highlighting): bash (sh, shell, zsh),
+c, cpp (c++), csharp (cs, c#), css, dart, go, java, javascript (js, jsx), json, kotlin (kt),
+php, python (py), ruby (rb), rust (rs), sql, swift, typescript (ts, tsx), xml (html), yaml (yml).
+Not supported (shown literally as typed): any other raw HTML (<script>, <div>, <span>, <a>,
+<img>), tags with attributes, remote images ![alt](https://...) (only the alt text shows), math $...$ (plain
+text for now), footnotes, front matter, emoji shortcodes (Unicode emoji work).
+
+Markup rules:
+  R6. ALWAYS tag code fences with a language from the list above (```python, never a bare ```).
+  R7. NEVER send `richText` together with `markup` (the API answers CONTENT_FORMAT_CONFLICT).
+      ALWAYS send `text` too, any value (e.g. a short plain version): the server derives the
+      real `text` from `markup`.
+  R8. No HTML beyond the tags listed, no remote images (only `media:` images, R10), math is not
+      supported yet. An `https:` link (not a media link, R9) is tappable and opens in the system
+      browser without confirmation: use descriptive link text that matches the destination and
+      link only to trustworthy pages.
+  R9. Media links: an `https:` link to an audio file (.mp3 .m4a .aac .ogg .oga .opus .wav .flac)
+      plays on the card; a video file (.mp4 .m4v .mov; prefer .mp4 H.264, never .webm) or a
+      YouTube link opens a player. At most 10 per side. Give each a short label:
+      [Madrid](https://example.org/a.mp3). YouTube `t=` (or `start=`) and `end=` set the range:
+      https://youtu.be/<11-char-id>?t=42&end=50. Only link to media the user may share.
+      Any other https: link is a tappable link; http:, mailto: and # links are shown as their text.
+  R10. Images: upload the image first with `upload_media`, take the returned media id and write
+      ![short alt](media:<id>) (the 36-char hyphenated uuid, any case). ALWAYS give a meaningful
+      alt: it is the chip label (empty alt shows \"Image\") and the plain text/search text. Tapping
+      opens the image full screen. Any number of images (they do not count toward the 10 media
+      links), also inside lists, tables and quotes. `media:` is valid ONLY as an image
+      destination: [label](media:<id>) or a malformed uuid -> MARKUP_UNSAFE_URL. Any other image
+      destination (https:, relative) shows only its alt text. Never send `markup.mediaIds`: the
+      API derives it (output only).
+
+Updating markup (update_card): send only the changed `markup` for that side. Sending a changed
+`text` (or `richText`) WITHOUT `markup` drops the stored markup (plain edit); echoing the
+unchanged `markup` keeps it; `\"markup\": null` clears it (the stored plain `text` stays).
+
+Markup validation errors (HTTP 400, the code is in the message; the message names face/back):
+  UNSUPPORTED_FORMAT       format/formatVersion not accepted (use markdown, version 1)
+  CONTENT_FORMAT_CONFLICT  `markup` together with `richText` on the same side
+  MARKUP_TOO_LARGE         source over 16 KB (Markdown) or 64 KB (any format)
+  MARKUP_TOO_COMPLEX       nesting over 4 levels, or a table over 20 rows x 6 columns
+  MARKUP_TOO_MANY_MEDIA    more than 10 media links on one side
+  MARKUP_URL_TOO_LONG      a link URL over 2048 bytes
+  MARKUP_UNSAFE_URL        a link with an unsafe scheme (javascript:, data:, ...); use https:; also
+                           `media:` used as a link, or a malformed media uuid
+  MARKUP_MEDIA_NOT_FOUND   a `media:` image id that does not exist or is not the caller's
+  MARKUP_MEDIA_NOT_IMAGE   a `media:` image id whose media item is not an image
+Fix the source and retry; do not retry the same payload.
+
 === Example 1: Simple card (no richText) ===
 {
   \"face\": { \"text\": \"What is the capital of France?\" },
@@ -177,7 +252,45 @@ the video's captions, never guessed. The clip is on the face only; the back is p
   \"back\": { \"text\": \"Could you bring me the bill, please?\" }
 }
 
-To remove a clip later: update_card with face {\"youtube\": null}.\
+To remove a clip later: update_card with face {\"youtube\": null}.
+
+=== Example 6: Markdown code card (R6: language-tagged fence; R7: text sent, no richText) ===
+{
+  \"face\": { \"text\": \"Build a list of squares\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
+    \"source\": \"**List comprehension**: squares of 0..9?\" } },
+  \"back\": { \"text\": \"squares\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
+    \"source\": \"```python\\nsquares = [x * x for x in range(10)]\\n```\\n\\nReads left to right: *expression*, then `for`.\" } }
+}
+
+=== Example 7: Markdown list card ===
+{
+  \"face\": { \"text\": \"Rust ownership rules\" },
+  \"back\": { \"text\": \"rules\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
+    \"source\": \"**Ownership rules**\\n\\n- each value has one owner\\n- one owner at a time\\n- the value is dropped when the owner goes out of scope\" } }
+}
+
+=== Example 8: Markdown table card ===
+{
+  \"face\": { \"text\": \"Ser vs estar\" },
+  \"back\": { \"text\": \"table\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
+    \"source\": \"| | ser | estar |\\n|---|---|---|\\n| use | identity, origin | state, location |\\n| example | Soy de Kyiv | Estoy en casa |\" } }
+}
+
+=== Example 9: Markdown card with media links (R9) ===
+Audio files play on the card; the YouTube link opens a player on seconds 42-50.
+{
+  \"face\": { \"text\": \"¿Qué tal?\" },
+  \"back\": { \"text\": \"media\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
+    \"source\": \"**¿Qué tal?**\\n\\n- [Madrid](https://example.org/audio/que-tal-es.mp3)\\n- [Mexico City](https://example.org/audio/que-tal-mx.m4a)\\n\\nIn a film scene: [watch](https://youtu.be/aBcDeFgHiJk?t=42&end=50)\" } }
+}
+
+=== Example 10: Markdown card with an uploaded image and a link (R10) ===
+upload_media returned the id; the image shows as a chip, the https link is tappable.
+{
+  \"face\": { \"text\": \"Sagrada Familia\" },
+  \"back\": { \"text\": \"image\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
+    \"source\": \"![Sagrada Familia facade](media:3f2b8c1e-9a4d-4e57-8b21-6c0d5e7f1a90)\\n\\nMore: [Sagrada Familia, official site](https://sagradafamilia.org)\" } }
+}\
 ";
 
 // ── Resource list ─────────────────────────────────────────────────────────────
@@ -193,9 +306,10 @@ pub fn list_all() -> ListResourcesResult {
         make_resource(
             URI_CARD_SCHEMA,
             "Card Schema & Examples",
-            "CardContent JSON schema with validation rules and 5 annotated examples \
-             (simple, rich-text styled, language-learning with dictionary, user-supplied audio, \
-             YouTube clip). \
+            "CardContent JSON schema with validation rules (richText R1-R5, Markdown markup R6-R10 \
+             and its error codes) and 10 annotated examples (simple, rich-text styled, \
+             language-learning with dictionary, user-supplied audio, YouTube clip, Markdown \
+             code/list/table/media/image). \
              Read this before creating cards to avoid richText validation failures.",
             "text/plain",
         ),
@@ -541,6 +655,98 @@ mod tests {
         } else {
             panic!("expected text resource contents");
         }
+    }
+
+    #[tokio::test]
+    async fn test_read_card_schema_documents_markup_rules_and_examples() {
+        let client = EngramoClient::new("http://localhost:9999", "tok");
+        let result = read(&client, ReadResourceRequestParams::new(URI_CARD_SCHEMA))
+            .await
+            .unwrap();
+        let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] else {
+            panic!("expected text resource contents");
+        };
+        // Envelope.
+        assert!(text.contains("\"formatVersion\": 1"), "{text}");
+        assert!(text.contains("ONLY \"markdown\""), "{text}");
+        // R6-R10.
+        assert!(text.contains("R6. ALWAYS tag code fences"), "{text}");
+        assert!(
+            text.contains("R7. NEVER send `richText` together with `markup`"),
+            "{text}"
+        );
+        assert!(text.contains("ALWAYS send `text` too"), "{text}");
+        assert!(text.contains("R8. No HTML"), "{text}");
+        assert!(text.contains("R10. Images"), "{text}");
+        assert!(text.contains("![short alt](media:<id>)"), "{text}");
+        assert!(text.contains("tappable"), "{text}");
+        assert!(!text.contains("not tappable"), "{text}");
+        assert!(text.contains("R9. Media links"), "{text}");
+        assert!(text.contains("end="), "{text}");
+        // HTML allow-list and fence languages.
+        for t in [
+            "<b>",
+            "<sup>",
+            "<br>",
+            "typescript (ts, tsx)",
+            "python (py)",
+        ] {
+            assert!(text.contains(t), "{t} missing: {text}");
+        }
+        // Error codes.
+        for code in [
+            "UNSUPPORTED_FORMAT",
+            "CONTENT_FORMAT_CONFLICT",
+            "MARKUP_TOO_LARGE",
+            "MARKUP_TOO_COMPLEX",
+            "MARKUP_TOO_MANY_MEDIA",
+            "MARKUP_URL_TOO_LONG",
+            "MARKUP_UNSAFE_URL",
+            "MARKUP_MEDIA_NOT_FOUND",
+            "MARKUP_MEDIA_NOT_IMAGE",
+        ] {
+            assert!(text.contains(code), "{code} missing: {text}");
+        }
+        // Five markup examples: code, list, table, media, image.
+        for n in 6..=10 {
+            assert!(
+                text.contains(&format!("=== Example {n}: Markdown")),
+                "{n}: {text}"
+            );
+        }
+        assert!(text.contains("```python"), "{text}");
+        assert!(text.contains("|---|---|---|"), "{text}");
+        assert!(text.contains("https://youtu.be/"), "{text}");
+        assert!(
+            text.contains("](media:3f2b8c1e-9a4d-4e57-8b21-6c0d5e7f1a90)"),
+            "{text}"
+        );
+        assert!(!text.contains("rich_text"), "{text}");
+    }
+
+    #[test]
+    fn test_card_schema_description_matches_doc_example_count_and_rules() {
+        let result = list_all();
+        let r = result
+            .resources
+            .iter()
+            .find(|r| r.uri == URI_CARD_SCHEMA)
+            .unwrap();
+        let desc = r.description.as_deref().unwrap_or("");
+        let n = CARD_SCHEMA_DOC.matches("=== Example ").count();
+        assert!(
+            desc.contains(&format!("{n} annotated examples")),
+            "{n} examples vs: {desc}"
+        );
+        assert!(desc.contains("R6-R10"), "{desc}");
+        assert!(
+            CARD_SCHEMA_DOC.contains("R10. "),
+            "doc must define the last rule named in the description"
+        );
+        assert!(
+            !CARD_SCHEMA_DOC.contains("R11. "),
+            "description rule range is stale"
+        );
     }
 
     #[tokio::test]
