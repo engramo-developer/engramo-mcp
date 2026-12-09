@@ -350,10 +350,12 @@ fn create_youtube_deck(
             chunks.\n\
          5. **Create.** Call `generate_youtube_catalog` with the video, a short catalog name, \
             `front_language` / `back_language` as ISO 639-1 codes, and the selected clips \
-            (`start_ms`, `end_ms`, `text`, `translation`, `dictionary`). At most {MAX_BATCH_CARDS} clips per call; \
+            (`start_ms`, `end_ms`, `text`, `translation`, `dictionary`, and optionally `rich_text` / \
+            `translation_rich_text` spans to highlight key words: they must partition `text` / \
+            `translation` exactly). At most {MAX_BATCH_CARDS} clips per call; \
             for more, create the catalog with the first {MAX_BATCH_CARDS}, then call `generate_cards` on the new \
             catalog with the same face/back shape (face: text + youtube {{videoId, startMs, endMs}} + \
-            dictionary; back: text).\n\
+            dictionary + richText; back: text + richText).\n\
          6. **Report** the catalog's short id and card count, and suggest opening it in the app.\n\
          \n\
          Rules: (a) For a joined clip, `text` is the joined caption text of exactly those clips (only \

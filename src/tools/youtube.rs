@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 use tokio::sync::Semaphore;
 
-use crate::dto::{CardContent, YoutubeClip as CardYoutubeClip};
+use crate::dto::{CardContent, RichTextSpan, YoutubeClip as CardYoutubeClip};
 use crate::server::{EngramoMcpServer, check_card_youtube};
 use crate::tools::catalogs::{err_result, ok_json};
 use crate::tools::generate::{CardInputParams, GenerateCatalogWithCardsParams, MAX_BATCH_CARDS};
@@ -115,6 +115,21 @@ pub struct YoutubeCatalogClipParams {
         translation); see engramo://card-schema."
     )]
     pub dictionary: Option<std::collections::HashMap<String, String>>,
+    #[schemars(
+        description = "Optional styled spans for the card front (e.g. highlight an idiom). Spans must \
+        partition `text` exactly: each span.text a verbatim piece of `text`, no gaps, their \
+        concatenation == text. Styling goes under a nested `style` object, e.g. \
+        {\"text\":\"all of a sudden\",\"style\":{\"bold\":true,\"fontColor\":\"#27AE60\"}}. \
+        Spans that do not match `text` are dropped (the card keeps plain text). Omit if no styling."
+    )]
+    #[serde(alias = "richText")]
+    pub rich_text: Option<Vec<RichTextSpan>>,
+    #[schemars(
+        description = "Optional styled spans for the card back, same rules as rich_text but \
+        partitioning `translation`."
+    )]
+    #[serde(alias = "translationRichText")]
+    pub translation_rich_text: Option<Vec<RichTextSpan>>,
     /// Unknown keys the client sent (e.g. `front`/`back`); reported by validation so one error
     /// explains the clip shape instead of serde failing one field at a time.
     #[serde(flatten)]
@@ -195,7 +210,7 @@ pub fn build_youtube_catalog_params(
         return Err(format!(
             "Too many clips: {} (max {MAX_BATCH_CARDS} per call); create the catalog with the \
              first {MAX_BATCH_CARDS} clips, then add the rest with generate_cards using the same \
-             face/back shape (face: text + youtube {{videoId, startMs, endMs}} + dictionary; back: text)",
+             face/back shape (face: text + youtube {{videoId, startMs, endMs}} + dictionary + richText; back: text + richText)",
             p.clips.len()
         ));
     }
@@ -218,7 +233,7 @@ pub fn build_youtube_catalog_params(
                 String::new()
             };
             return Err(format!(
-                "clips[{i}]: unknown field(s) {}{suffix}; each clip is {{\"start_ms\", \"end_ms\", \"text\", \"translation\", \"dictionary\"?}}",
+                "clips[{i}]: unknown field(s) {}{suffix}; each clip is {{\"start_ms\", \"end_ms\", \"text\", \"translation\", \"dictionary\"?, \"rich_text\"?, \"translation_rich_text\"?}}",
                 names.join(", ")
             ));
         }
@@ -239,7 +254,9 @@ pub fn build_youtube_catalog_params(
             end_ms: c.end_ms,
         });
         face.dictionary = c.dictionary;
-        let back = CardContent::plain(c.translation);
+        face.rich_text = c.rich_text;
+        let mut back = CardContent::plain(c.translation);
+        back.rich_text = c.translation_rich_text;
         check_card_youtube(&format!("clips[{i}]"), &face, &back)?;
         cards.push(CardInputParams { face, back });
     }
@@ -421,7 +438,9 @@ impl EngramoMcpServer {
         substitute the official/textbook lyrics or drop words the clip plays. Always use this tool for \
         YouTube decks; never fall back to generate_catalog_with_cards. If a call fails, fix the named \
         field and retry. Include ONLY the clips the user selected. You write each translation (and an \
-        optional word dictionary, see engramo://card-schema) yourself: no paid AI is used. Set \
+        optional word dictionary, see engramo://card-schema) yourself: no paid AI is used. To \
+        highlight words, add optional rich_text (front) / translation_rich_text (back) spans that \
+        partition text / translation exactly; mismatched spans are dropped. Set \
         front_language (the video's language) and back_language as ISO 639-1 codes. Clip length \
         must be 500..=30000 ms. At most 200 clips per call; for more, create the catalog with the \
         first 200 and add the rest with generate_cards (same face/back shape). Follow the \
@@ -725,6 +744,8 @@ mod tests {
                 text: "Hola, ¿cómo estás?".to_owned(),
                 translation: "Hi, how are you?".to_owned(),
                 dictionary: None,
+                rich_text: None,
+                translation_rich_text: None,
                 extra: Default::default(),
             }
         }
@@ -803,6 +824,53 @@ mod tests {
             assert!(b["cards"][1]["face"].get("dictionary").is_none());
             assert_eq!(b["learn"], json!(["lang:es"]));
             assert_eq!(b["speakLangs"], json!(["en"]));
+        }
+
+        async fn sent_body(p: GenerateYoutubeCatalogParams) -> serde_json::Value {
+            let (r, mock) = run(p).await;
+            assert!(!r.is_error.unwrap_or(false), "{}", text_of(&r));
+            let requests = mock.received_requests().await.unwrap();
+            serde_json::from_slice(&requests[0].body).unwrap()
+        }
+
+        #[tokio::test]
+        async fn test_generate_youtube_catalog_forwards_rich_text_spans() {
+            let p = req_json(json!([{
+                "start_ms": 1000, "end_ms": 3000,
+                "text": "Hola, amigo", "translation": "Hi, friend",
+                "rich_text": [
+                    {"text": "Hola, "},
+                    {"text": "amigo", "style": {"bold": true, "fontColor": "#27AE60"}}
+                ],
+                "translationRichText": [
+                    {"text": "Hi, "},
+                    {"text": "friend", "style": {"bold": true}}
+                ]
+            }]));
+            let b = sent_body(p).await;
+            let face = &b["cards"][0]["face"];
+            assert_eq!(face["text"], "Hola, amigo");
+            assert_eq!(face["richText"][1]["text"], "amigo");
+            assert_eq!(face["richText"][1]["style"]["bold"], true);
+            assert_eq!(face["richText"][1]["style"]["fontColor"], "#27AE60");
+            assert_eq!(face["youtube"]["videoId"], "dQw4w9WgXcQ");
+            let back = &b["cards"][0]["back"];
+            assert_eq!(back["text"], "Hi, friend");
+            assert_eq!(back["richText"][1]["text"], "friend");
+        }
+
+        #[tokio::test]
+        async fn test_generate_youtube_catalog_drops_spans_not_matching_text() {
+            let p = req_json(json!([{
+                "start_ms": 1000, "end_ms": 3000,
+                "text": "Hola, amigo", "translation": "Hi, friend",
+                "richText": [{"text": "Hola | "}, {"text": "amigo"}]
+            }]));
+            let b = sent_body(p).await;
+            let face = &b["cards"][0]["face"];
+            assert_eq!(face["text"], "Hola, amigo");
+            assert!(face.get("richText").is_none(), "{face}");
+            assert!(b["cards"][0]["back"].get("richText").is_none());
         }
 
         #[tokio::test]
@@ -962,7 +1030,15 @@ mod tests {
             let schema =
                 serde_json::to_value(schemars::schema_for!(YoutubeCatalogClipParams)).unwrap();
             let props = schema["properties"].as_object().unwrap();
-            for k in ["start_ms", "end_ms", "text", "translation", "dictionary"] {
+            for k in [
+                "start_ms",
+                "end_ms",
+                "text",
+                "translation",
+                "dictionary",
+                "rich_text",
+                "translation_rich_text",
+            ] {
                 assert!(props.contains_key(k), "{schema}");
             }
             let required = schema["required"].as_array().unwrap();
