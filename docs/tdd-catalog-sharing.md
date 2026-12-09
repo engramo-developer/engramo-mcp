@@ -1,6 +1,6 @@
 # TDD: Share a catalog with other users via MCP
 
-**Status:** approved 2026-10-26 (§10). Phase 1a implemented; see the progress table in §8.
+**Status (2026-12-02):** implemented — PR #120 (2026-10-26), released in v1.2.14. Was: approved 2026-10-26 (§10), phase 1a implemented; the §8 table is the in-flight snapshot.
 **Branch (planned):** `feat/catalog-sharing-tools`, cut from `main` at `14c1da2`.
 **Release:** not part of this work. The user cuts the release with `/release` later.
 
@@ -322,6 +322,8 @@ needs Phase 2's final descriptions.
 | 3 | §7 docs | `README.md`, `docs/directory-submission.md`, `CLAUDE.md`, `docs/prompt-examples.md` | general-purpose, sonnet | done (uncommitted) |
 | 4 | `/review` loop on the branch | as found | `/review` skill | pending |
 | 5 | Commit, push (engramo SSH identity), open PR | — | orchestrator | pending |
+
+**2026-12-02:** every phase landed in PR #120 (merged 2026-10-26). It includes `src/subscription.rs` and `src/error.rs`, so 1b is in. The table above is the in-flight snapshot.
 
 If 1a and 1b run in parallel in separate worktrees, verify them **one after the other** with `cargo clean -p engramo-mcp`
 in between, because a shared `CARGO_TARGET_DIR` tests the wrong tree. The simpler option is to run them sequentially in
