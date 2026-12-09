@@ -9,6 +9,7 @@
 //!   study_plan          — build a structured study plan from available catalogs
 
 use crate::tools::generate::MAX_BATCH_CARDS;
+use crate::tools::youtube::YOUTUBE_CARD_SHAPE;
 use rmcp::model::{
     ErrorData, GetPromptRequestParams, GetPromptResult, ListPromptsResult, Prompt, PromptArgument,
     PromptMessage, Role,
@@ -350,10 +351,11 @@ fn create_youtube_deck(
             chunks.\n\
          5. **Create.** Call `generate_youtube_catalog` with the video, a short catalog name, \
             `front_language` / `back_language` as ISO 639-1 codes, and the selected clips \
-            (`start_ms`, `end_ms`, `text`, `translation`, `dictionary`). At most {MAX_BATCH_CARDS} clips per call; \
+            (`start_ms`, `end_ms`, `text`, `translation`, `dictionary`, and optionally `rich_text` / \
+            `translation_rich_text` spans to highlight key words: they must partition `text` / \
+            `translation` exactly). At most {MAX_BATCH_CARDS} clips per call; \
             for more, create the catalog with the first {MAX_BATCH_CARDS}, then call `generate_cards` on the new \
-            catalog with the same face/back shape (face: text + youtube {{videoId, startMs, endMs}} + \
-            dictionary; back: text).\n\
+            catalog with the same face/back shape ({YOUTUBE_CARD_SHAPE}).\n\
          6. **Report** the catalog's short id and card count, and suggest opening it in the app.\n\
          \n\
          Rules: (a) For a joined clip, `text` is the joined caption text of exactly those clips (only \
@@ -657,6 +659,19 @@ mod tests {
             );
         } else {
             panic!("expected text content");
+        }
+    }
+
+    #[test]
+    fn test_create_youtube_deck_mentions_optional_rich_text_spans() {
+        let text = youtube_deck_text(&[("video", "dQw4w9WgXcQ")]);
+        for anchor in [
+            "`rich_text`",
+            "`translation_rich_text`",
+            "partition `text` / `translation` exactly",
+            "back: text + richText",
+        ] {
+            assert!(text.contains(anchor), "missing {anchor}: {text}");
         }
     }
 
