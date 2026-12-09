@@ -49,6 +49,8 @@ restaurant. Put the Spanish phrase on the front and the English meaning on the b
 
 More ready-to-paste ideas: [prompt examples](../../prompt-examples.md).
 
+Cards from a YouTube video, with ready-to-paste prompts: [YouTube decks](youtube.md).
+
 ## Stop using EngrAmo in an app
 
 Open the EngrAmo app, go to **Settings → Connected apps**, and revoke access for that app. You can also
