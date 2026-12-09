@@ -23,7 +23,9 @@ src/
 ├── lib.rs           — re-exports public modules
 ├── config.rs        — McpConfig: ENGRAMO_API_URL (required), ENGRAMO_API_TOKEN (optional — required
 │                       only for stdio, see require_token()), ENGRAMO_ENABLE_PAID_AI (default off)
-├── client.rs        — EngramoClient: typed HTTP client, attaches X-Api-Key header
+├── client.rs        — EngramoClient: typed HTTP client, attaches X-Api-Key header; every request waits
+│                       for one of MAX_CONCURRENT_UPSTREAM (4) slots — per process in stdio, per token
+│                       in http (UpstreamLimits) — since engram-api's DB pool is tiny
 ├── error.rs         — ApiError enum: maps HTTP status → typed error
 │                       (402/429 → QuotaExceeded, 403 `FEATURE_NOT_ENTITLED` → FeatureNotEntitled; both
 │                       messages end with PLAN_CHANGE_HINT — plans aren't self-service, never point at an app screen)
@@ -135,7 +137,9 @@ Spans must satisfy all five rules or `rich_text` is discarded:
   and GET/DELETE are never probed.
 - **Session binding (security):** rmcp authorizes every post-`initialize` request on the `Mcp-Session-Id`
   header alone, so `SessionTokens` records which token opened each session and 404s ("Session not found", no `WWW-Authenticate`) a request that presents a
-  different one — otherwise a leaked session id would let anyone act as that session's owner. Requests are
+  different one — otherwise a leaked session id would let anyone act as that session's owner. Sessions idle out
+  after `SESSION_KEEP_ALIVE` (30 min); a token at its 32-session cap evicts and closes its least-recently-used
+  session rather than getting a 429 (some clients open one session per parallel tool call). Requests are
   capped at 16 MiB (`RequestBodyLimitLayer`): rmcp buffers the whole body before parsing, and axum's
   `DefaultBodyLimit` does not reach a `fallback_service`.
 - **Graceful shutdown:** on SIGTERM (Unix) or Ctrl-C, `run_http` stops accepting connections and lets in-flight
