@@ -195,6 +195,10 @@ const IGNORED_CLIP_KEYS: &[&str] = &["index"];
 const MAX_NAMES: usize = 5;
 const MAX_NAME_CHARS: usize = 32;
 
+/// Card shape `generate_cards` needs to continue a YouTube catalog past `MAX_BATCH_CARDS`.
+pub(crate) const YOUTUBE_CARD_SHAPE: &str =
+    "face: text + youtube {videoId, startMs, endMs} + dictionary + richText; back: text + richText";
+
 /// Validates a `generate_youtube_catalog` request (no I/O) and builds the equivalent
 /// `generate_catalog_with_cards` params. Errors name clips as `clips[i]`.
 pub fn build_youtube_catalog_params(
@@ -210,7 +214,7 @@ pub fn build_youtube_catalog_params(
         return Err(format!(
             "Too many clips: {} (max {MAX_BATCH_CARDS} per call); create the catalog with the \
              first {MAX_BATCH_CARDS} clips, then add the rest with generate_cards using the same \
-             face/back shape (face: text + youtube {{videoId, startMs, endMs}} + dictionary + richText; back: text + richText)",
+             face/back shape ({YOUTUBE_CARD_SHAPE})",
             p.clips.len()
         ));
     }
@@ -870,7 +874,62 @@ mod tests {
             let face = &b["cards"][0]["face"];
             assert_eq!(face["text"], "Hola, amigo");
             assert!(face.get("richText").is_none(), "{face}");
-            assert!(b["cards"][0]["back"].get("richText").is_none());
+            let back = &b["cards"][0]["back"];
+            assert!(back.get("richText").is_none(), "{back}");
+        }
+
+        #[tokio::test]
+        async fn test_generate_youtube_catalog_drops_back_spans_independently_of_face() {
+            let p = req_json(json!([{
+                "start_ms": 1000, "end_ms": 3000,
+                "text": "Hola, amigo", "translation": "Hi, friend",
+                "rich_text": [{"text": "Hola, "}, {"text": "amigo", "style": {"bold": true}}],
+                "translation_rich_text": [{"text": "Hola, "}, {"text": "amigo"}]
+            }]));
+            let b = sent_body(p).await;
+            let card = &b["cards"][0];
+            assert_eq!(card["face"]["richText"][1]["text"], "amigo");
+            assert_eq!(card["back"]["text"], "Hi, friend");
+            assert!(card["back"].get("richText").is_none(), "{card}");
+        }
+
+        #[tokio::test]
+        async fn test_generate_youtube_catalog_rejects_oversized_clip_spans_without_http() {
+            let spans: Vec<_> = (0..1_001).map(|_| json!({"text": "a"})).collect();
+            let text = "a".repeat(1_001);
+            let p = req_json(json!([{
+                "start_ms": 1000, "end_ms": 3000,
+                "text": text, "translation": "Hi",
+                "rich_text": spans
+            }]));
+            assert_rejected(p, "card content too large").await;
+        }
+
+        #[test]
+        fn test_generate_youtube_catalog_description_and_errors_mention_rich_text() {
+            let tools = EngramoMcpServer::youtube_tools_router().list_all();
+            let d = tools
+                .iter()
+                .find(|t| t.name == "generate_youtube_catalog")
+                .unwrap()
+                .description
+                .as_deref()
+                .unwrap()
+                .to_owned();
+            assert!(d.contains("translation_rich_text"), "{d}");
+            assert!(d.contains("mismatched spans are dropped"), "{d}");
+
+            let err = build_youtube_catalog_params(req_json(json!([
+                {"start_ms": 1000, "end_ms": 3000, "text": "a", "translation": "b", "front": "x"}
+            ])))
+            .unwrap_err();
+            assert!(err.contains("\"translation_rich_text\"?"), "{err}");
+
+            let clips = (0..201)
+                .map(|i| clip(i * 4_000, i * 4_000 + 2_000))
+                .collect();
+            let err = build_youtube_catalog_params(req(clips)).unwrap_err();
+            assert!(err.contains("back: text + richText"), "{err}");
         }
 
         #[tokio::test]
