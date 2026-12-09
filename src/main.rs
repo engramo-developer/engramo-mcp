@@ -4,7 +4,7 @@ use std::sync::Arc;
 use axum::middleware;
 use clap::{Parser, Subcommand};
 use engramo_mcp::{
-    client::{EngramoClient, HardenedClient},
+    client::{EngramoClient, HardenedClient, UpstreamLimits},
     config::McpConfig,
     http_auth::{
         AuthState, MAX_BODY_BYTES, SESSION_KEEP_ALIVE, SessionTokens, bearer_auth_middleware,
@@ -350,6 +350,7 @@ fn build_app(
     let allowed_hosts = cfg.allowed_hosts();
     let auth_http = http.clone();
     let auth_api_url = api_url.clone();
+    let upstream_limits = UpstreamLimits::new();
     let factory = move || {
         let token = current_bearer_token().ok_or_else(|| {
             // Invariant violation: `bearer_auth_middleware` already rejects any
@@ -363,6 +364,7 @@ fn build_app(
         })?;
         Ok(build_session_server(
             &http,
+            &upstream_limits,
             &api_url,
             &token,
             paid_ai_enabled,

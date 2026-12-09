@@ -140,6 +140,14 @@ pub enum ApiError {
     /// blame; the upstream was slow.
     #[error("The Engramo API did not finish responding in time ({0}). Please try again later.")]
     Timeout(&'static str),
+
+    /// The per-account upstream limiter is saturated: either its wait queue is full
+    /// (`client::MAX_QUEUED_UPSTREAM`) or no slot freed up within `client::UPSTREAM_QUEUE_WAIT`.
+    /// Nothing was sent upstream, so a retry is safe.
+    #[error(
+        "Too many Engramo requests are in progress for this account; nothing was sent. Retry this call, or send fewer calls in parallel."
+    )]
+    Busy,
 }
 
 /// `ApiError::Network`'s message. Spells out the next step: a bare "error sending request"
@@ -709,6 +717,14 @@ mod tests {
         let msg = ApiError::Timeout("resource read").to_string();
         assert!(msg.contains("did not finish responding in time"), "{msg}");
         assert!(msg.contains("resource read"), "{msg}");
+        assert!(!msg.contains("Bad request"), "{msg}");
+    }
+
+    #[test]
+    fn test_busy_display_is_actionable_and_says_nothing_was_sent() {
+        let msg = ApiError::Busy.to_string();
+        assert!(msg.contains("nothing was sent"), "{msg}");
+        assert!(msg.contains("Retry this call"), "{msg}");
         assert!(!msg.contains("Bad request"), "{msg}");
     }
 

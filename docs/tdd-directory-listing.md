@@ -1,6 +1,13 @@
 # TDD: List engramo-mcp in public MCP directories (Claude, ChatGPT, MCP Registry, Antigravity)
 
-> **Status:** IN PROGRESS, 2026-10-13. Open questions resolved (section 1). Implementation progress is tracked in section 10.
+> **Status (2026-12-02):** mostly done.
+> - Listed in the Claude Connectors Directory (recorded in #112, 2026-10-26).
+> - Published to the MCP Registry as `app.engramo/mcp` (#110, 2026-10-17).
+> - ChatGPT app: submitted 2026-10-17, rejected 2026-11-02 over tool annotations, resubmitted 2026-11-05 (ZIP 1.3.3).
+>   It was "in review" at the last update (`docs/directory-submission.md`).
+>
+> Section 10 is the 2026-10-13 snapshot; 10.2 lists what merged.
+> Was: IN PROGRESS, 2026-10-13. Open questions resolved (section 1).
 > **Goal:** EngrAmo installs in one click with OAuth from Claude (web, desktop, mobile, Code), ChatGPT, and
 > MCP-aware dev tools (VS Code/Copilot, Cursor, Antigravity), and shows up in their official directories.
 > **Origin:** a first-pass plan drafted outside this repo ("Let's prepare comprehensive plan to do this step b….md").
@@ -490,3 +497,16 @@ All three clients completed OAuth against dev, which still runs the build **with
 - Confirm DPAs with Anthropic and Google before publishing the privacy policy. Identify the provider behind the standard TTS service (`engram-agent-tts`).
 - Publish the privacy policy only after Phase B ships, since it refers to Settings → Connected apps.
 - Annotation judgment calls: `deactivate_learning_path` is destructive, and the paid-AI tools are additive.
+
+### 10.2 What merged (status sync 2026-12-02)
+
+| Phase | Merged as |
+|---|---|
+| 1 + 1b (directory readiness, session-open token check) | engramo-mcp #91 (2026-10-13); #92 was closed in its favour |
+| 2 MCP Registry | #110 (2026-10-17); CI re-login on publish #130 |
+| A `/me` + connected apps | engram-api #19 (2026-10-13) |
+| B Connected apps UI | engram_app #11 (2026-10-13) |
+| 3 Privacy policy | engramo-landing #37 (2026-10-13) |
+| Submission content | #109 (2026-10-17); ChatGPT plugin package #107; review test cases + release notes in the ZIP #139 |
+| Claude listing | live; recorded in #112 (2026-10-26) |
+| ChatGPT app | annotations fixed (#106, #131), resubmitted 2026-11-05, in review at the last update |

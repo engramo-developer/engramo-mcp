@@ -198,7 +198,7 @@ jobs:
           pattern: engramo-mcp-*
           merge-multiple: true
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20'
 
@@ -314,7 +314,7 @@ jobs:
       # workflow_dispatch. Same inputs, same behavior.
       - name: Create GitHub Release
         if: needs.resolve.outputs.dry_run != 'true'
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           generate_release_notes: true
           fail_on_unmatched_files: true
@@ -339,7 +339,7 @@ jobs:
       # deleting the draft discards it.
       - name: Create draft GitHub Release (dry run)
         if: needs.resolve.outputs.dry_run == 'true'
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           draft: true
           fail_on_unmatched_files: true
@@ -390,7 +390,7 @@ jobs:
 
       # No registry-url: it would write an .npmrc expecting NODE_AUTH_TOKEN.
       # Without one npm uses registry.npmjs.org and authenticates via OIDC.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
