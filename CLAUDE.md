@@ -74,7 +74,7 @@ src/
 ├── resources/
 │   └── mod.rs       — MCP Resources: engramo://catalogs, due, stats, learning-paths, subscription, card-schema, catalog-filters
 └── prompts/
-    └── mod.rs       — MCP Prompts: review_session, create_flashcard, create_language_deck, create_youtube_deck, explain_card, study_plan
+    └── mod.rs       — MCP Prompts: review_session, create_flashcard, create_language_deck, create_youtube_deck, explain_card, study_plan, add_quizzes
 ```
 
 ---

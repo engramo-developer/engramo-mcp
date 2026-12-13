@@ -2,7 +2,7 @@ use rmcp::schemars;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::dto::CardContentPatch;
+use crate::dto::{AuthorQuiz, CardContentPatch};
 use crate::tools::catalogs::parse_uuid;
 
 /// `update_card`'s `catalog_ids` is REQUIRED and must be non-empty: the underlying API accepts
@@ -54,6 +54,16 @@ pub struct UpdateCardParams {
     pub face: Option<CardContentPatch>,
     #[schemars(description = "Back patch (optional). Same merge rules as `face`.")]
     pub back: Option<CardContentPatch>,
+    #[schemars(
+        description = "Author quizzes (optional; types single_choice, order, typed_answer). \
+        REPLACES the card's whole list: omit the key to keep the stored quizzes, send [] to remove \
+        them all, send a list to replace them. To ADD a quiz you must send the existing quizzes too \
+        (read them with `get_card` and send each one back with its `id` to keep it), plus the new \
+        one without an id. A quiz copies the card's face or back into its prompt and options, so \
+        when you change a face or back, rewrite that card's quizzes in the same call. See \
+        `engramo://card-schema`."
+    )]
+    pub quizzes: Option<Vec<AuthorQuiz>>,
     #[schemars(
         description = "Catalog UUIDs this card should belong to — REPLACES the memberships you \
         can see. Start from `catalogs[].id` in `get_card`/`list_cards` (which lists only \

@@ -814,6 +814,226 @@ impl CardContentPatch {
     }
 }
 
+// ── Author quizzes (SRS TDD §7.4, §8.7, §8.9; R2a) ───────────────────────────
+
+/// Quiz types the API accepts in this release (R2a). The other four wire types
+/// (`multi_choice`, `true_false`, `cloze`, `match`) are rejected with 400 `QUIZ_INVALID`; they
+/// are neither documented nor modelled here until R2b.
+pub const QUIZ_TYPES: [&str; 3] = ["single_choice", "order", "typed_answer"];
+/// Default per-card limits (the API's plan limits `max_quizzes_per_card` / `max_quiz_bytes_per_card`).
+pub const QUIZ_MAX_PER_CARD: usize = 10;
+pub const QUIZ_MAX_BYTES_PER_CARD: usize = 64 * 1024;
+/// Options of a `single_choice` (exactly one correct).
+pub const QUIZ_OPTIONS_MIN: usize = 2;
+pub const QUIZ_OPTIONS_MAX: usize = 6;
+/// Accepted spellings of a `typed_answer`.
+pub const QUIZ_TYPED_ANSWERS_MIN: usize = 1;
+pub const QUIZ_TYPED_ANSWERS_MAX: usize = 5;
+pub const QUIZ_TYPED_ANSWER_MAX_CHARS: usize = 200;
+/// Items of an `order` (D45) and its decoys.
+pub const QUIZ_ORDER_ITEMS_MIN: usize = 2;
+pub const QUIZ_ORDER_ITEMS_MAX: usize = 12;
+pub const QUIZ_ORDER_DECOYS_MAX: usize = 4;
+/// Text-field caps in bytes: prompt, explanation, one option; items, decoys and typed answers
+/// are one line of at most `QUIZ_LINE_MAX_BYTES`.
+pub const QUIZ_PROMPT_MAX_BYTES: usize = 8 * 1024;
+pub const QUIZ_EXPLANATION_MAX_BYTES: usize = 4 * 1024;
+pub const QUIZ_OPTION_MAX_BYTES: usize = 2 * 1024;
+pub const QUIZ_LINE_MAX_BYTES: usize = 300;
+
+/// The type of an author quiz (R2a: three types only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuizType {
+    SingleChoice,
+    Order,
+    TypedAnswer,
+}
+
+/// One option of a `single_choice` quiz.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QuizOption {
+    /// Markdown, no images.
+    pub text: String,
+    /// Exactly one option of a `single_choice` is correct.
+    pub correct: bool,
+}
+
+/// An author quiz of a card: the card's own question. It replaces the automatic quiz of the same
+/// type (SRS D44). Set only the fields of its `type`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AuthorQuiz {
+    /// Send back the id of an existing quiz to keep it; omit it for a new quiz (the server
+    /// assigns one). Forwarded as given: engram-api must treat an id that is not on the target
+    /// card as a new quiz or reject it (ownership is enforced upstream, not here).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub id: Option<Uuid>,
+    /// `single_choice`, `order` or `typed_answer`.
+    #[serde(rename = "type")]
+    pub quiz_type: QuizType,
+    /// Markdown version of every text field. Use 1 (the default).
+    #[serde(
+        rename = "formatVersion",
+        alias = "format_version",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub format_version: Option<u16>,
+    /// The question, Markdown. Never empty.
+    pub prompt: String,
+    /// Shown after the answer, Markdown. Optional but recommended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<String>,
+    /// `single_choice` only: 2 to 6 options, exactly one with `correct: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<QuizOption>>,
+    /// `typed_answer` only: 1 to 5 accepted answers, one line each (at most 200 characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<String>>,
+    /// `typed_answer` only: default false.
+    #[serde(
+        rename = "caseSensitive",
+        alias = "case_sensitive",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub case_sensitive: Option<bool>,
+    /// `order` only: 2 to 12 items in the right order (repeats allowed), one line each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<String>>,
+    /// `order` only: 0 to 4 extra wrong items, never equal to an item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoys: Option<Vec<String>>,
+}
+
+/// Reads a card's quizzes leniently: a quiz of a type this build does not model (or that is
+/// malformed) is skipped instead of failing the whole card. Returns the parsed quizzes and how
+/// many were skipped, so the loss is visible (`CardDto::quizzes_skipped`).
+fn parse_quizzes_lenient(raw: Vec<serde_json::Value>) -> (Vec<AuthorQuiz>, usize) {
+    let total = raw.len();
+    let quizzes: Vec<AuthorQuiz> = raw
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect();
+    let skipped = total - quizzes.len();
+    if skipped > 0 {
+        tracing::warn!(skipped, "card quizzes skipped: unknown type or malformed");
+    }
+    (quizzes, skipped)
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Cheap client-side guard for a card's author quizzes (the API stays authoritative): per-type
+/// fields, list lengths and per-field byte caps — schema-fixed rules only; plan-dependent
+/// per-card limits (`QUIZ_MAX_PER_CARD`, `QUIZ_MAX_BYTES_PER_CARD`) are left to the API. Lets a
+/// batch fail before any request is made.
+pub fn check_quizzes(quizzes: &[AuthorQuiz]) -> Result<(), String> {
+    for (i, q) in quizzes.iter().enumerate() {
+        let at = |field: &str, msg: &str| format!("quizzes[{i}].{field}: {msg}");
+        if q.prompt.trim().is_empty() {
+            return Err(at("prompt", "must not be empty"));
+        }
+        if q.prompt.len() > QUIZ_PROMPT_MAX_BYTES {
+            return Err(at("prompt", &format!("over {QUIZ_PROMPT_MAX_BYTES} bytes")));
+        }
+        if q.explanation
+            .as_ref()
+            .is_some_and(|e| e.len() > QUIZ_EXPLANATION_MAX_BYTES)
+        {
+            return Err(at(
+                "explanation",
+                &format!("over {QUIZ_EXPLANATION_MAX_BYTES} bytes"),
+            ));
+        }
+        let is_single = q.quiz_type == QuizType::SingleChoice;
+        let is_typed = q.quiz_type == QuizType::TypedAnswer;
+        let is_order = q.quiz_type == QuizType::Order;
+        if q.options.is_some() != is_single {
+            return Err(at(
+                "options",
+                "set only on, and required for, single_choice",
+            ));
+        }
+        if q.answers.is_some() != is_typed {
+            return Err(at("answers", "set only on, and required for, typed_answer"));
+        }
+        if q.items.is_some() != is_order {
+            return Err(at("items", "set only on, and required for, order"));
+        }
+        if q.case_sensitive.is_some() && !is_typed {
+            return Err(at("caseSensitive", "typed_answer only"));
+        }
+        if q.decoys.is_some() && !is_order {
+            return Err(at("decoys", "order only"));
+        }
+        if let Some(opts) = &q.options {
+            if !(QUIZ_OPTIONS_MIN..=QUIZ_OPTIONS_MAX).contains(&opts.len()) {
+                return Err(at(
+                    "options",
+                    &format!("{QUIZ_OPTIONS_MIN} to {QUIZ_OPTIONS_MAX} options required"),
+                ));
+            }
+            if opts.iter().filter(|o| o.correct).count() != 1 {
+                return Err(at("options", "exactly one option must be correct"));
+            }
+            if opts.iter().any(|o| o.text.len() > QUIZ_OPTION_MAX_BYTES) {
+                return Err(at(
+                    "options",
+                    &format!("an option is over {QUIZ_OPTION_MAX_BYTES} bytes"),
+                ));
+            }
+        }
+        if let Some(answers) = &q.answers {
+            if !(QUIZ_TYPED_ANSWERS_MIN..=QUIZ_TYPED_ANSWERS_MAX).contains(&answers.len()) {
+                return Err(at(
+                    "answers",
+                    &format!(
+                        "{QUIZ_TYPED_ANSWERS_MIN} to {QUIZ_TYPED_ANSWERS_MAX} answers required"
+                    ),
+                ));
+            }
+            if answers.iter().any(|a| {
+                a.len() > QUIZ_LINE_MAX_BYTES || a.chars().count() > QUIZ_TYPED_ANSWER_MAX_CHARS
+            }) {
+                return Err(at("answers", "an answer is too long"));
+            }
+        }
+        if let Some(items) = &q.items {
+            if !(QUIZ_ORDER_ITEMS_MIN..=QUIZ_ORDER_ITEMS_MAX).contains(&items.len()) {
+                return Err(at(
+                    "items",
+                    &format!("{QUIZ_ORDER_ITEMS_MIN} to {QUIZ_ORDER_ITEMS_MAX} items required"),
+                ));
+            }
+            if items.iter().any(|a| a.len() > QUIZ_LINE_MAX_BYTES) {
+                return Err(at(
+                    "items",
+                    &format!("an item is over {QUIZ_LINE_MAX_BYTES} bytes"),
+                ));
+            }
+        }
+        if let Some(decoys) = &q.decoys {
+            if decoys.len() > QUIZ_ORDER_DECOYS_MAX {
+                return Err(at(
+                    "decoys",
+                    &format!("at most {QUIZ_ORDER_DECOYS_MAX} decoys"),
+                ));
+            }
+            if decoys.iter().any(|a| a.len() > QUIZ_LINE_MAX_BYTES) {
+                return Err(at(
+                    "decoys",
+                    &format!("a decoy is over {QUIZ_LINE_MAX_BYTES} bytes"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 // ── Card ──────────────────────────────────────────────────────────────────────
 
 /// A catalog a card belongs to, as returned in `CardDto::catalogs` by `GET /cards/{id}`,
@@ -833,6 +1053,7 @@ pub struct CardCatalogRef {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(from = "CardDtoWire")]
 pub struct CardDto {
     pub id: Uuid,
     pub version: i32,
@@ -849,6 +1070,46 @@ pub struct CardDto {
     /// explicit `null` to `None` the same way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogs: Option<Vec<CardCatalogRef>>,
+    /// The card's author quizzes (R2a types only; others are skipped when reading). Empty and
+    /// omitted when the card has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quizzes: Vec<AuthorQuiz>,
+    /// How many stored quizzes could not be read (unknown type or malformed) and are missing
+    /// from `quizzes`. When above zero, do not send `quizzes` back in `update_card`: the replace
+    /// would delete them.
+    #[serde(rename = "quizzesSkipped", default, skip_serializing_if = "is_zero")]
+    pub quizzes_skipped: usize,
+}
+
+/// Wire shape of [`CardDto`]; quizzes are read leniently and the skipped ones counted.
+#[derive(Deserialize)]
+struct CardDtoWire {
+    id: Uuid,
+    version: i32,
+    face: CardContent,
+    back: CardContent,
+    #[serde(rename = "orderNumber")]
+    order_number: Option<i64>,
+    #[serde(default)]
+    catalogs: Option<Vec<CardCatalogRef>>,
+    #[serde(default)]
+    quizzes: Option<Vec<serde_json::Value>>,
+}
+
+impl From<CardDtoWire> for CardDto {
+    fn from(w: CardDtoWire) -> Self {
+        let (quizzes, quizzes_skipped) = parse_quizzes_lenient(w.quizzes.unwrap_or_default());
+        Self {
+            id: w.id,
+            version: w.version,
+            face: w.face,
+            back: w.back,
+            order_number: w.order_number,
+            catalogs: w.catalogs,
+            quizzes,
+            quizzes_skipped,
+        }
+    }
 }
 
 /// Minimal card for resource injection (context).
@@ -875,6 +1136,8 @@ pub struct CreateCardRequest {
     pub catalog_id: Option<Uuid>,
     pub face: CardContent,
     pub back: CardContent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quizzes: Option<Vec<AuthorQuiz>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -890,6 +1153,9 @@ pub struct UpdateCardRequest {
     pub face: Option<CardContentPatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub back: Option<CardContentPatch>,
+    /// PATCH: `None` = key omitted (keep), `Some([])` = clear, `Some(list)` = replace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quizzes: Option<Vec<AuthorQuiz>>,
     pub version: i32,
 }
 
@@ -902,6 +1168,8 @@ pub type CatalogWithCardsResponse = PagedResponse<CardDto>;
 pub struct CardInput {
     pub face: CardContent,
     pub back: CardContent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quizzes: Option<Vec<AuthorQuiz>>,
 }
 
 /// Request body for `POST /catalogs/with-cards`.
@@ -1220,6 +1488,104 @@ pub struct UsageEntryDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_card_dto_non_array_quizzes_fails_the_card() {
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!("x"),
+            serde_json::json!(3),
+        ] {
+            let v = serde_json::json!({
+                "id": Uuid::nil(), "version": 1, "orderNumber": null,
+                "face": {"text": "f"}, "back": {"text": "b"},
+                "quizzes": bad
+            });
+            assert!(serde_json::from_value::<CardDto>(v).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn test_card_dto_counts_skipped_quizzes() {
+        let v = serde_json::json!({
+            "id": Uuid::nil(), "version": 1, "orderNumber": null,
+            "face": {"text": "f"}, "back": {"text": "b"},
+            "quizzes": [
+                {"id": "00000000-0000-0000-0000-0000000000aa", "type": "typed_answer",
+                 "prompt": "p", "answers": ["a"]},
+                {"type": "cloze", "prompt": "{{c1::x}}"}
+            ]
+        });
+        let card: CardDto = serde_json::from_value(v).unwrap();
+        assert_eq!(card.quizzes.len(), 1);
+        assert_eq!(card.quizzes_skipped, 1);
+        let out = serde_json::to_value(&card).unwrap();
+        assert_eq!(out["quizzesSkipped"], 1);
+        assert_eq!(
+            out["quizzes"][0]["id"],
+            "00000000-0000-0000-0000-0000000000aa"
+        );
+    }
+
+    #[test]
+    fn test_card_dto_omits_quizzes_skipped_when_zero() {
+        let v = serde_json::json!({
+            "id": Uuid::nil(), "version": 1, "orderNumber": null,
+            "face": {"text": "f"}, "back": {"text": "b"}
+        });
+        let card: CardDto = serde_json::from_value(v).unwrap();
+        let out = serde_json::to_value(&card).unwrap();
+        assert!(out.get("quizzesSkipped").is_none(), "{out}");
+    }
+
+    #[test]
+    fn test_author_quiz_accepts_snake_case_aliases() {
+        let q: AuthorQuiz = serde_json::from_value(serde_json::json!({
+            "type": "typed_answer", "prompt": "p", "answers": ["a"],
+            "case_sensitive": true, "format_version": 1
+        }))
+        .unwrap();
+        assert_eq!(q.case_sensitive, Some(true));
+        assert_eq!(q.format_version, Some(1));
+        let out = serde_json::to_value(&q).unwrap();
+        assert_eq!(out["caseSensitive"], true);
+    }
+
+    #[test]
+    fn test_card_input_omits_quizzes_when_none() {
+        let input = CardInput {
+            face: CardContent::plain("q"),
+            back: CardContent::plain("a"),
+            quizzes: None,
+        };
+        let v = serde_json::to_value(&input).unwrap();
+        assert!(!v.as_object().unwrap().contains_key("quizzes"), "{v}");
+    }
+
+    #[test]
+    fn test_check_quizzes_rules() {
+        let q =
+            |v: serde_json::Value| -> Vec<AuthorQuiz> { vec![serde_json::from_value(v).unwrap()] };
+        let ok = q(serde_json::json!({"type": "typed_answer", "prompt": "p", "answers": ["a"]}));
+        assert!(check_quizzes(&ok).is_ok());
+        let two_correct = q(serde_json::json!({"type": "single_choice", "prompt": "p",
+            "options": [{"text": "a", "correct": true}, {"text": "b", "correct": true}]}));
+        assert!(
+            check_quizzes(&two_correct)
+                .unwrap_err()
+                .contains("quizzes[0].options")
+        );
+        let wrong_field = q(serde_json::json!({"type": "order", "prompt": "p", "answers": ["a"]}));
+        assert!(check_quizzes(&wrong_field).is_err());
+        let few_items = q(serde_json::json!({"type": "order", "prompt": "p", "items": ["a"]}));
+        assert!(check_quizzes(&few_items).is_err());
+        let empty_prompt =
+            q(serde_json::json!({"type": "typed_answer", "prompt": " ", "answers": ["a"]}));
+        assert!(check_quizzes(&empty_prompt).is_err());
+        let many: Vec<AuthorQuiz> = (0..=QUIZ_MAX_PER_CARD).flat_map(|_| ok.clone()).collect();
+        // Plan-dependent count limits are the API's call, not the client's.
+        assert!(check_quizzes(&many).is_ok());
+    }
 
     #[test]
     fn test_card_content_patch_omitted_keys_absent_and_null_serialized() {
@@ -1614,6 +1980,8 @@ mod tests {
     #[test]
     fn test_card_summary_strips_rich_text() {
         let dto = CardDto {
+            quizzes: Vec::new(),
+            quizzes_skipped: 0,
             id: Uuid::new_v4(),
             version: 1,
             face: CardContent {
@@ -2370,5 +2738,176 @@ mod tests {
         assert_eq!(CatalogFilter::Public.as_str(), "public");
         let f: CatalogFilter = serde_json::from_str("\"public\"").unwrap();
         assert_eq!(f, CatalogFilter::Public);
+    }
+
+    // ── Author quizzes (R2a) ──────────────────────────────────────────────────
+
+    fn quiz_json(kind: &str) -> serde_json::Value {
+        match kind {
+            "single_choice" => serde_json::json!({
+                "id": "00000000-0000-0000-0000-0000000000aa",
+                "type": "single_choice",
+                "formatVersion": 1,
+                "prompt": "Mi hermano **ha escrito** un correo.",
+                "explanation": "*ha escrito* = написав",
+                "options": [
+                    {"text": "Мій брат написав листа.", "correct": true},
+                    {"text": "Моя сестра написала листа.", "correct": false}
+                ]
+            }),
+            "order" => serde_json::json!({
+                "type": "order",
+                "prompt": "Мій брат написав листа.",
+                "items": ["Mi", "hermano", "ha", "escrito"],
+                "decoys": ["escribido"]
+            }),
+            _ => serde_json::json!({
+                "type": "typed_answer",
+                "prompt": "Мій брат написав листа.",
+                "answers": ["Mi hermano ha escrito.", "Mi hermano escribió."],
+                "caseSensitive": true
+            }),
+        }
+    }
+
+    #[test]
+    fn test_quiz_type_wire_names_match_documented_constants() {
+        let names: Vec<String> = [
+            QuizType::SingleChoice,
+            QuizType::Order,
+            QuizType::TypedAnswer,
+        ]
+        .iter()
+        .map(|t| {
+            serde_json::to_value(t)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+        assert_eq!(names, QUIZ_TYPES);
+    }
+
+    #[test]
+    fn test_author_quiz_round_trips_each_supported_type_with_camel_case_wire_names() {
+        for kind in QUIZ_TYPES {
+            let wire = quiz_json(kind);
+            let quiz: AuthorQuiz = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&quiz).unwrap(), wire, "{kind}");
+        }
+    }
+
+    #[test]
+    fn test_author_quiz_omits_unset_fields_and_has_no_nulls() {
+        let quiz: AuthorQuiz = serde_json::from_value(serde_json::json!({
+            "type": "typed_answer", "prompt": "p", "answers": ["a"]
+        }))
+        .unwrap();
+        let wire = serde_json::to_value(&quiz).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"type": "typed_answer", "prompt": "p", "answers": ["a"]})
+        );
+    }
+
+    #[test]
+    fn test_author_quiz_unsupported_type_is_rejected_on_write() {
+        for kind in ["multi_choice", "true_false", "cloze", "match", "bogus"] {
+            let r = serde_json::from_value::<AuthorQuiz>(
+                serde_json::json!({"type": kind, "prompt": "p"}),
+            );
+            assert!(r.is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn test_update_card_request_quizzes_patch_absent_empty_and_list() {
+        let base = |quizzes| UpdateCardRequest {
+            catalog_ids: vec![Uuid::nil()],
+            order_number: 1,
+            face: None,
+            back: None,
+            quizzes,
+            version: 3,
+        };
+        // absent = keep: the key is not sent
+        let v = serde_json::to_value(base(None)).unwrap();
+        assert!(!v.as_object().unwrap().contains_key("quizzes"), "{v}");
+        // [] = clear
+        let v = serde_json::to_value(base(Some(vec![]))).unwrap();
+        assert_eq!(v["quizzes"], serde_json::json!([]));
+        // list = replace; an id sent back is kept
+        let keep: AuthorQuiz = serde_json::from_value(quiz_json("single_choice")).unwrap();
+        let new: AuthorQuiz = serde_json::from_value(quiz_json("order")).unwrap();
+        let v = serde_json::to_value(base(Some(vec![keep, new]))).unwrap();
+        assert_eq!(v["quizzes"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            v["quizzes"][0]["id"],
+            "00000000-0000-0000-0000-0000000000aa"
+        );
+        assert!(v["quizzes"][1].get("id").is_none(), "{v}");
+    }
+
+    #[test]
+    fn test_create_requests_omit_quizzes_when_none() {
+        let req = CreateCardRequest {
+            catalog_id: None,
+            face: CardContent::plain("q"),
+            back: CardContent::plain("a"),
+            quizzes: None,
+        };
+        let v = serde_json::to_value(&req).unwrap();
+        assert!(!v.as_object().unwrap().contains_key("quizzes"));
+        let quiz: AuthorQuiz = serde_json::from_value(quiz_json("order")).unwrap();
+        let input = CardInput {
+            face: CardContent::plain("q"),
+            back: CardContent::plain("a"),
+            quizzes: Some(vec![quiz]),
+        };
+        let v = serde_json::to_value(&input).unwrap();
+        assert_eq!(v["quizzes"][0]["type"], "order");
+    }
+
+    #[test]
+    fn test_card_dto_reads_quizzes_and_skips_unknown_types() {
+        let card: CardDto = serde_json::from_value(serde_json::json!({
+            "id": Uuid::nil(), "version": 1,
+            "face": {"text": "f"}, "back": {"text": "b"},
+            "quizzes": [
+                quiz_json("single_choice"),
+                {"id": Uuid::nil(), "type": "multi_choice", "prompt": "p", "options": []},
+                {"type": "cloze", "prompt": "{{c1::x}}"},
+                {"type": "single_choice"},
+                quiz_json("typed_answer")
+            ]
+        }))
+        .unwrap();
+        assert_eq!(card.quizzes.len(), 2);
+        assert_eq!(card.quizzes[0].quiz_type, QuizType::SingleChoice);
+        assert_eq!(
+            card.quizzes[0].id,
+            Some(Uuid::parse_str("00000000-0000-0000-0000-0000000000aa").unwrap())
+        );
+        assert_eq!(card.quizzes[1].quiz_type, QuizType::TypedAnswer);
+        let out = serde_json::to_value(&card).unwrap();
+        assert_eq!(out["quizzes"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_card_dto_quizzes_absent_or_null_is_empty_and_not_serialized() {
+        for extra in [serde_json::json!({}), serde_json::json!({"quizzes": null})] {
+            let mut v = serde_json::json!({
+                "id": Uuid::nil(), "version": 1,
+                "face": {"text": "f"}, "back": {"text": "b"}
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let card: CardDto = serde_json::from_value(v).unwrap();
+            assert!(card.quizzes.is_empty());
+            let out = serde_json::to_value(&card).unwrap();
+            assert!(!out.as_object().unwrap().contains_key("quizzes"), "{out}");
+        }
     }
 }

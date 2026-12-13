@@ -59,6 +59,13 @@ macro_rules! markup_hint {
     };
 }
 
+/// Tail of the card-creating tools' descriptions: optional author quizzes (R2a, three types).
+macro_rules! quizzes_hint {
+    () => {
+        " Optional `quizzes` (per card): author quizzes of type single_choice, order or typed_answer; each replaces the automatic quiz of its type. Read `engramo://card-schema` (\"Author quizzes\") for shapes, limits and how to write hard options."
+    };
+}
+
 pub struct EngramoMcpServer {
     pub(crate) client: EngramoClient,
     /// Local, bring-your-own-key TTS engine (`tools/tts.rs`). `None` unless `with_tts` was
@@ -620,7 +627,7 @@ impl EngramoMcpServer {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        description = "List flashcards in a catalog with cursor-based pagination. Returns at most 50 items per call; pass the returned `cursor` back to fetch the next page (`cursor: null` means this is the last page). Each returned card includes its `catalogs` memberships (id, name), permission-filtered the same as `get_card` — omitted when the API didn't report memberships."
+        description = "List flashcards in a catalog with cursor-based pagination. Returns at most 50 items per call; pass the returned `cursor` back to fetch the next page (`cursor: null` means this is the last page). Each returned card includes its author `quizzes` (when it has any) and its `catalogs` memberships (id, name), permission-filtered the same as `get_card` — omitted when the API didn't report memberships."
     )]
     pub async fn list_cards(
         &self,
@@ -648,7 +655,7 @@ impl EngramoMcpServer {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        description = "Get a single flashcard by UUID, including its face, back, and catalog memberships (`catalogs` is omitted when the API does not report memberships). A card_id that doesn't exist is reported as \"Not found\"; one that belongs to another user is reported as a permission error (the API may also report a missing id that way). A card that was archived (e.g. deleted after learning started) is reported as Not found even if it still appears in get_due_cards."
+        description = "Get a single flashcard by UUID, including its face, back, author `quizzes` (when it has any; each with its `id`) and catalog memberships (`catalogs` is omitted when the API does not report memberships). A card_id that doesn't exist is reported as \"Not found\"; one that belongs to another user is reported as a permission error (the API may also report a missing id that way). A card that was archived (e.g. deleted after learning started) is reported as Not found even if it still appears in get_due_cards."
     )]
     pub async fn get_card(
         &self,
@@ -689,7 +696,8 @@ impl EngramoMcpServer {
         {\"text\":\"gracias.\",\"style\":{\"bold\":true,\"fontColor\":\"#27AE60\"}}. \
         Markdown: a side's `markup` object ({format:\"markdown\",formatVersion:1,source}) is replaced or cleared (null) as a whole; to edit it send only `markup`. Changing `text` or `richText` without `markup` drops the stored markup; echoing the unchanged `markup` keeps it; never send richText with markup. See `engramo://card-schema` for the rules and error codes. \
         A card_id that doesn't exist is reported as \"Not found\"; one that belongs to another user is reported as a permission error (the API may also report a missing id that way). \
-        A card that was archived (e.g. deleted after learning started) is reported as Not found even if it still appears in get_due_cards — do not retry."
+        A card that was archived (e.g. deleted after learning started) is reported as Not found even if it still appears in get_due_cards — do not retry. \
+        Author quizzes: `quizzes` REPLACES the card's whole list (omitted = keep, [] = remove all, a list = replace). If the card JSON shows `quizzesSkipped` above 0, do NOT send `quizzes`: the replace would delete quizzes this server cannot show. To ADD a quiz, call `get_card` first and send the existing quizzes too, each with its `id` (that keeps it), plus the new one without an id. A quiz copies the card's face or back into its prompt and options, so when you change a face or back, rewrite that card's quizzes in the same call."
     )]
     pub async fn update_card(
         &self,
@@ -710,10 +718,16 @@ impl EngramoMcpServer {
                 return Ok(err_result(format!("{side}: {e}")));
             }
         }
+        if let Some(q) = &p.quizzes
+            && let Err(e) = crate::dto::check_quizzes(q)
+        {
+            return Ok(err_result(e));
+        }
         debug!(
             card_id = %card_id,
             updating_face = p.face.is_some(),
             updating_back = p.back.is_some(),
+            updating_quizzes = ?p.quizzes.as_ref().map(Vec::len),
             "update_card: validated"
         );
         let req = UpdateCardRequest {
@@ -721,6 +735,7 @@ impl EngramoMcpServer {
             order_number: p.order_number,
             face: p.face,
             back: p.back,
+            quizzes: p.quizzes,
             version: p.version,
         };
         Ok(match self.client.update_card(card_id, &req).await {
@@ -2048,7 +2063,8 @@ impl EngramoMcpServer {
             Use fontFamily='monospace' for code, bold=true for key terms, \
             fontColor='#E74C3C' for warnings, '#27AE60' for correct answers. \
             If no styling needed, omit rich_text entirely and just set text. ",
-            markup_hint!()
+            markup_hint!(),
+            quizzes_hint!()
         )
     )]
     pub async fn generate_card(
@@ -2061,6 +2077,11 @@ impl EngramoMcpServer {
             }
         }
         if let Err(e) = check_card_youtube("card", &p.face, &p.back) {
+            return Ok(err_result(e));
+        }
+        if let Some(q) = &p.quizzes
+            && let Err(e) = crate::dto::check_quizzes(q)
+        {
             return Ok(err_result(e));
         }
         normalize_card_content(&mut p.face);
@@ -2080,6 +2101,7 @@ impl EngramoMcpServer {
             catalog_id,
             face: p.face,
             back: p.back,
+            quizzes: p.quizzes,
         };
         Ok(match self.client.create_card(&req).await {
             Ok(card) => ok_json(&card),
@@ -2117,6 +2139,7 @@ impl EngramoMcpServer {
             topics and levels so the catalog can be found by language and topic (valid topics: \
             get_catalog_filter_options). All four are optional. ",
             markup_hint!(),
+            quizzes_hint!(),
             " At most 200 cards per call; split larger sets into several calls."
         )
     )]
@@ -2155,6 +2178,11 @@ impl EngramoMcpServer {
             if let Err(e) = check_card_youtube(&format!("cards[{i}]"), &card.face, &card.back) {
                 return Ok(err_result(e));
             }
+            if let Some(q) = &card.quizzes
+                && let Err(e) = crate::dto::check_quizzes(q)
+            {
+                return Ok(err_result(format!("cards[{i}] {e}")));
+            }
         }
         for card in &mut p.cards {
             normalize_card_content(&mut card.face);
@@ -2179,6 +2207,7 @@ impl EngramoMcpServer {
                 .map(|c| CardInput {
                     face: c.face,
                     back: c.back,
+                    quizzes: c.quizzes,
                 })
                 .collect(),
         };
@@ -2220,6 +2249,7 @@ impl EngramoMcpServer {
             Styling goes under a nested `style` object on the span, e.g. \
             {\"text\":\"gracias.\",\"style\":{\"bold\":true,\"fontColor\":\"#27AE60\"}}. ",
             markup_hint!(),
+            quizzes_hint!(),
             " At most 200 cards per call; split larger sets into several calls."
         )
     )]
@@ -2243,6 +2273,11 @@ impl EngramoMcpServer {
             if let Err(e) = check_card_youtube(&format!("cards[{i}]"), &card.face, &card.back) {
                 return Ok(err_result(e));
             }
+            if let Some(q) = &card.quizzes
+                && let Err(e) = crate::dto::check_quizzes(q)
+            {
+                return Ok(err_result(format!("cards[{i}] {e}")));
+            }
         }
         for card in &mut p.cards {
             normalize_card_content(&mut card.face);
@@ -2261,6 +2296,7 @@ impl EngramoMcpServer {
                 catalog_id: Some(catalog_id),
                 face: card.face,
                 back: card.back,
+                quizzes: card.quizzes,
             };
             match self.client.create_card(&req).await {
                 Ok(created) => created_cards.push(created),
@@ -2977,6 +3013,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_get_card_tool_output_includes_quizzes_with_ids() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let card_id = "00000000-0000-0000-0000-000000000001";
+        let quiz_id = "00000000-0000-0000-0000-0000000000aa";
+        Mock::given(method("GET"))
+            .and(path(format!("/cards/{card_id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": card_id, "version": 1,
+                "face": {"text": "Q?"}, "back": {"text": "A."}, "orderNumber": 1,
+                "quizzes": [
+                    {"id": quiz_id, "type": "typed_answer", "prompt": "p", "answers": ["a"]},
+                    {"type": "cloze", "prompt": "{{c1::x}}"}
+                ]
+            })))
+            .mount(&mock_server)
+            .await;
+        let server =
+            EngramoMcpServer::new(EngramoClient::new(mock_server.uri(), "engramo_test"), false);
+        let result = server
+            .get_card(Parameters(GetCardParams {
+                card_id: card_id.to_string(),
+            }))
+            .await
+            .unwrap();
+        assert!(!result.is_error.unwrap_or(false), "{result:?}");
+        let v: serde_json::Value = serde_json::from_str(first_text(&result)).unwrap();
+        assert_eq!(v["quizzes"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["quizzes"][0]["id"], quiz_id, "{v}");
+        assert_eq!(v["quizzes"][0]["type"], "typed_answer", "{v}");
+        assert_eq!(v["quizzesSkipped"], 1, "{v}");
+    }
+
+    #[tokio::test]
+    async fn test_list_cards_tool_output_includes_quizzes() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        let catalog_id = "00000000-0000-0000-0000-000000000099";
+        let quiz_id = "00000000-0000-0000-0000-0000000000aa";
+        Mock::given(method("GET"))
+            .and(path(format!("/catalogs/{catalog_id}/cards")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [
+                    {"id": "00000000-0000-0000-0000-000000000001", "version": 1,
+                     "face": {"text": "Q?"}, "back": {"text": "A."}, "orderNumber": 1,
+                     "quizzes": [{"id": quiz_id, "type": "typed_answer", "prompt": "p",
+                                  "answers": ["a"]}]},
+                    {"id": "00000000-0000-0000-0000-000000000002", "version": 1,
+                     "face": {"text": "Q2?"}, "back": {"text": "A2."}, "orderNumber": 2}
+                ],
+                "nextCursor": null
+            })))
+            .mount(&mock_server)
+            .await;
+        let server =
+            EngramoMcpServer::new(EngramoClient::new(mock_server.uri(), "engramo_test"), false);
+        let result = server
+            .list_cards(Parameters(ListCardsParams {
+                catalog_id: catalog_id.to_string(),
+                limit: None,
+                cursor: None,
+            }))
+            .await
+            .unwrap();
+        assert!(!result.is_error.unwrap_or(false), "{result:?}");
+        let v: serde_json::Value = serde_json::from_str(first_text(&result)).unwrap();
+        assert_eq!(v["data"][0]["quizzes"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["data"][0]["quizzes"][0]["id"], quiz_id, "{v}");
+        assert!(v["data"][1].get("quizzes").is_none(), "{v}");
+    }
+
+    #[tokio::test]
     async fn test_get_card_tool_output_includes_catalogs_on_real_server() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -3035,6 +3147,7 @@ mod tests {
             EngramoMcpServer::new(EngramoClient::new(mock_server.uri(), "engramo_test"), false);
         let result = server
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id: card_id.to_string(),
                 face: None,
                 back: None,
@@ -3531,6 +3644,7 @@ mod tests {
             EngramoMcpServer::new(EngramoClient::new(mock_server.uri(), "engramo_test"), false);
         let result = server
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id: card_id.to_string(),
                 face: Some(crate::dto::CardContentPatch::text("x")),
                 back: None,
@@ -3567,6 +3681,7 @@ mod tests {
             EngramoMcpServer::new(EngramoClient::new(mock_server.uri(), "engramo_test"), false);
         let result = server
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id: card_id.to_string(),
                 face: Some(crate::dto::CardContentPatch::text("x")),
                 back: None,
@@ -6270,6 +6385,7 @@ mod tests {
                     "update_card",
                     server
                         .update_card(Parameters(UpdateCardParams {
+                            quizzes: None,
                             card_id: TEST_ID.to_string(),
                             face: Some(
                                 serde_json::from_value(serde_json::json!({"text": "hello"}))
@@ -6287,6 +6403,7 @@ mod tests {
                     "update_card(patch)",
                     server
                         .update_card(Parameters(UpdateCardParams {
+                            quizzes: None,
                             card_id: TEST_ID.to_string(),
                             face: None,
                             back: None,
@@ -8699,5 +8816,55 @@ mod tests {
             .unwrap();
         assert_eq!(r.is_error, Some(true), "{r:?}");
         assert!(first_text(&r).contains("cursor is too long"), "{r:?}");
+    }
+
+    #[test]
+    fn test_card_tools_expose_quizzes_in_schema_and_descriptions() {
+        let client = EngramoClient::new("http://localhost", "engramo_test");
+        let server = EngramoMcpServer::new(client, false);
+        let tools = server.tool_router.list_all();
+        for name in [
+            "generate_card",
+            "generate_cards",
+            "generate_catalog_with_cards",
+            "update_card",
+        ] {
+            let tool = tools.iter().find(|t| t.name == name).unwrap();
+            let schema = serde_json::to_string(&tool.input_schema).unwrap();
+            assert!(schema.contains("quizzes"), "{name}: {schema}");
+            for t in crate::dto::QUIZ_TYPES {
+                assert!(schema.contains(t), "{name} schema lacks {t}");
+            }
+            for t in ["multi_choice", "true_false", "cloze"] {
+                assert!(!schema.contains(t), "{name} schema advertises {t}");
+            }
+        }
+        let description = |n: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == n)
+                .unwrap()
+                .description
+                .clone()
+                .unwrap_or_default()
+        };
+        let update = description("update_card");
+        assert!(
+            update.contains("`quizzes` REPLACES")
+                && update.contains("existing quizzes too")
+                && update.contains("`id`")
+                && update.contains("rewrite that card's quizzes"),
+            "{update}"
+        );
+        for n in [
+            "generate_card",
+            "generate_cards",
+            "generate_catalog_with_cards",
+        ] {
+            assert!(description(n).contains("quizzes"), "{n}");
+        }
+        for n in ["get_card", "list_cards"] {
+            assert!(description(n).contains("quizzes"), "{n}");
+        }
     }
 }

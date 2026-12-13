@@ -290,7 +290,87 @@ upload_media returned the id; the image shows as a chip, the https link is tappa
   \"face\": { \"text\": \"Sagrada Familia\" },
   \"back\": { \"text\": \"image\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
     \"source\": \"![Sagrada Familia facade](media:3f2b8c1e-9a4d-4e57-8b21-6c0d5e7f1a90)\\n\\nMore: [Sagrada Familia, official site](https://sagradafamilia.org)\" } }
-}\
+}
+
+=== Author quizzes (the card's own questions) ===
+A card can carry `quizzes`: questions you write for it. When a card has an author quiz of a type, the
+learner gets it INSTEAD of the automatic quiz of that type (author quiz replaces automatic quiz):
+  single_choice  replaces the automatic \"pick the meaning\"
+  order          replaces the automatic \"build the phrase\"
+  typed_answer   replaces the automatic \"translate and type\"
+These three are the only types accepted today. Any other `type` is rejected (400 QUIZ_INVALID).
+
+Where: `quizzes` is a list on generate_card, generate_cards (per card), generate_catalog_with_cards
+(per card) and update_card; get_card and list_cards return it. Send it next to `face` and `back`.
+Update (update_card): `quizzes` absent = keep the stored list; [] = remove all; a list = REPLACE the
+whole list. So to add one quiz, get_card first and send the existing quizzes back (each with its
+`id`, which keeps it) plus the new one without an id. Ids are assigned by the server.
+
+Quiz fields (JSON, camelCase):
+  id            UUID      Optional. Send back an existing quiz's id to keep it; omit it for a new quiz.
+  type          String    REQUIRED. \"single_choice\" | \"order\" | \"typed_answer\".
+  formatVersion int       Optional, default 1 (Markdown version of every text field).
+  prompt        String    REQUIRED. The question, Markdown, never empty, at most 8 KiB.
+  explanation   String    Optional but recommended. Shown after the answer, Markdown, at most 4 KiB.
+  options       [{text, correct}]  single_choice ONLY. 2 to 6 options, exactly one `correct: true`,
+                          texts distinct, each at most 2 KiB.
+  answers       String[]  typed_answer ONLY. 1 to 5 accepted answers, one line each, at most 200
+                          characters (and 300 bytes) each.
+  caseSensitive bool      typed_answer ONLY. Default false.
+  items         String[]  order ONLY. 2 to 12 items in the RIGHT order (repeats allowed), one line
+                          each, at most 300 bytes.
+  decoys        String[]  order ONLY. Optional, at most 4 decoys, one line each, distinct, never
+                          equal to an item.
+All text is Markdown (no images, no `media:` links); items, decoys and answers are single lines.
+
+Limits per card: at most 10 quizzes and 64 KiB of quizzes in total (a plan may set other limits;
+the error names them). A violation is a 400 QUIZ_INVALID whose message starts with the path of the
+bad field, e.g. quizzes[1].options. Fix that field and retry; do not retry the same payload.
+
+How to write them (HARD, plausible distractors; this is what makes author quizzes worth having):
+Short cards (a word, a phrase, a sentence): write the author versions of the automatic quizzes.
+They replace the automatic ones, so write the meaning question first.
+  1. single_choice that asks the meaning: the prompt is the face, the options are the back plus 3 to
+     5 wrong meanings. (An `order` of the face's words with 2 to 4 decoys, and a typed_answer with
+     every accepted way to write the face, complete the set.)
+  2. Wrong options use the same language, register, length (within 25 %) and punctuation as the
+     right answer. Never a sentence about something else.
+  3. A wrong option changes ONE thing a learner of this card must know: a content word (hermano ->
+     hermana), the verb, the person or number, a negation, a false friend.
+  4. NEVER a correct answer. A tense swap the other language cannot tell apart is a correct
+     translation, not a distractor: Ukrainian \"написав\" covers \"ha escrito\", \"escribió\" and
+     \"había escrito\", so \"Mi hermano escribió...\" is not a wrong option for that card; in a
+     typed_answer it goes into `answers`. Synonyms and paraphrases of the right answer are correct
+     answers too.
+  5. Decoys (order) are words a learner confuses with the face's words (\"escribido\", \"hermana\",
+     \"leído\"), never a word of the face. Typical learner errors make good decoys.
+  6. No \"all of the above\", no jokes, no notes in parentheses.
+  7. When a card's face or back changes, rewrite its quizzes in the same update_card call: they copy
+     the sides.
+Knowledge cards (facts, concepts, code): 2 to 4 author quizzes of any of the three types: one fact
+each, plausible wrong options, always an `explanation`, code in fenced blocks (language-tagged),
+short typed answers.
+
+Author quizzes for the card of Example 3's kind (face \"Mi hermano ha escrito un correo muy largo
+para explicarlo todo.\", back \"Мій брат написав дуже довгий лист, щоб усе пояснити.\"):
+[
+  { \"type\": \"single_choice\",
+    \"prompt\": \"Mi hermano **ha escrito** un correo muy largo para explicarlo todo.\",
+    \"options\": [
+      { \"text\": \"Мій брат написав дуже довгий лист, щоб усе пояснити.\", \"correct\": true },
+      { \"text\": \"Моя сестра написала дуже довгий лист, щоб усе пояснити.\", \"correct\": false },
+      { \"text\": \"Мій брат прочитав дуже довгий лист, щоб усе пояснити.\", \"correct\": false },
+      { \"text\": \"Мій брат написав дуже короткий лист, щоб нічого не пояснювати.\", \"correct\": false } ],
+    \"explanation\": \"*ha escrito* = написав: pretérito perfecto of *escribir*, whose participle is irregular.\" },
+  { \"type\": \"order\",
+    \"prompt\": \"Мій брат написав дуже довгий лист, щоб усе пояснити.\",
+    \"items\": [\"Mi\", \"hermano\", \"ha\", \"escrito\", \"un\", \"correo\", \"muy\", \"largo\", \"para\", \"explicarlo\", \"todo\"],
+    \"decoys\": [\"escribido\", \"hermana\", \"corto\", \"leído\"] },
+  { \"type\": \"typed_answer\",
+    \"prompt\": \"Мій брат написав дуже довгий лист, щоб усе пояснити.\",
+    \"answers\": [\"Mi hermano ha escrito un correo muy largo para explicarlo todo.\",
+                \"Mi hermano escribió un correo muy largo para explicarlo todo.\"] }
+]\
 ";
 
 // ── Resource list ─────────────────────────────────────────────────────────────
@@ -309,7 +389,8 @@ pub fn list_all() -> ListResourcesResult {
             "CardContent JSON schema with validation rules (richText R1-R5, Markdown markup R6-R10 \
              and its error codes) and 10 annotated examples (simple, rich-text styled, \
              language-learning with dictionary, user-supplied audio, YouTube clip, Markdown \
-             code/list/table/media/image). \
+             code/list/table/media/image) and the author `quizzes` (single_choice, order, \
+             typed_answer: shapes, limits, how to write hard options). \
              Read this before creating cards to avoid richText validation failures.",
             "text/plain",
         ),
@@ -1326,5 +1407,67 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+    }
+
+    // ── Author quizzes: the doc must match the constants in code (drift test) ─
+
+    #[test]
+    fn test_card_schema_author_quizzes_documents_exactly_the_supported_types() {
+        use crate::dto::QUIZ_TYPES;
+        for t in QUIZ_TYPES {
+            assert!(
+                CARD_SCHEMA_DOC.contains(&format!("\"{t}\"")),
+                "type {t} undocumented"
+            );
+        }
+        // The four R2b types are not advertised yet.
+        for t in ["multi_choice", "true_false", "cloze", "\"match\""] {
+            assert!(!CARD_SCHEMA_DOC.contains(t), "{t} must not be documented");
+        }
+        assert!(CARD_SCHEMA_DOC.contains("Author quizzes"));
+        assert!(CARD_SCHEMA_DOC.contains("QUIZ_INVALID"));
+    }
+
+    #[test]
+    fn test_card_schema_author_quizzes_limits_match_constants() {
+        use crate::dto::*;
+        let doc = CARD_SCHEMA_DOC;
+        let kib = |b: usize| format!("{} KiB", b / 1024);
+        let expected = [
+            format!(
+                "at most {QUIZ_MAX_PER_CARD} quizzes and {} of quizzes",
+                kib(QUIZ_MAX_BYTES_PER_CARD)
+            ),
+            format!("{QUIZ_OPTIONS_MIN} to {QUIZ_OPTIONS_MAX} options"),
+            format!("{QUIZ_TYPED_ANSWERS_MIN} to {QUIZ_TYPED_ANSWERS_MAX} accepted answers"),
+            format!("at most {QUIZ_TYPED_ANSWER_MAX_CHARS}\n                          characters"),
+            format!("{QUIZ_ORDER_ITEMS_MIN} to {QUIZ_ORDER_ITEMS_MAX} items"),
+            format!("at most {QUIZ_ORDER_DECOYS_MAX} decoys"),
+            format!("at most {}.", kib(QUIZ_PROMPT_MAX_BYTES)),
+            format!("at most {}.", kib(QUIZ_EXPLANATION_MAX_BYTES)),
+            format!("each at most {}", kib(QUIZ_OPTION_MAX_BYTES)),
+            format!("{QUIZ_LINE_MAX_BYTES} bytes"),
+        ];
+        let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let flat_doc = flat(doc);
+        for e in expected {
+            assert!(flat_doc.contains(&flat(&e)), "doc lacks: {e}");
+        }
+    }
+
+    #[test]
+    fn test_card_schema_author_quizzes_has_the_hard_distractor_guidance() {
+        for needle in [
+            "author quiz replaces automatic quiz",
+            "NEVER a correct answer",
+            "Never a sentence about something else",
+            "within 25 %",
+            "ONE thing",
+            "rewrite its quizzes in the same update_card call",
+            "REPLACE the\nwhole list",
+            "get_card first",
+        ] {
+            assert!(CARD_SCHEMA_DOC.contains(needle), "missing {needle}");
+        }
     }
 }

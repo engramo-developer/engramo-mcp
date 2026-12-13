@@ -17,6 +17,7 @@ so it doesn't use your EngrAmo plan's AI quotas. Card audio uses your own Gemini
   [from a YouTube video](#5a-clip-cards-from-a-youtube-video)
 - [Improve decks](#improve-decks): [add cards](#6-add-more-cards-to-a-deck) ·
   [add audio](#7-add-audio-to-a-deck-you-already-have) · [restyle and fix](#8-restyle-or-fix-cards) ·
+  [add quizzes](#8a-add-quizzes-to-a-deck) ·
   [your own recordings](#9-attach-your-own-recordings)
 - [Study](#study): [start learning](#10-start-learning-a-deck) · [learning path](#11-build-a-learning-path) ·
   [search](#12-find-cards-across-all-your-decks) · [shadowing](#13-speaking-practice-shadowing)
@@ -145,6 +146,26 @@ most two sentences, and make the highlighted key terms bold and dark blue. Tell 
 
 Tools: `list_cards` → `update_card`. To remove cards: "delete the cards about ribosomes" (`delete_card`;
 cards you already started learning are archived, not lost).
+
+### 8a. Add quizzes to a deck
+
+Cards can carry their own quiz questions (single choice, put in order, typed answer). A quiz you add
+replaces the automatic quiz of the same type, so you control the wrong options: they stay close to
+the right answer instead of being random sentences. Ready-made prompt: `add_quizzes` (pick it in your
+AI app and give it the catalog id), or paste:
+
+```text
+Add quizzes to my "Spanish for job interviews" catalog, 10 cards at a time. For each phrase write a
+single-choice question that asks the meaning, with 3 to 5 wrong options that are plausible (same
+language and length, one detail changed, never a second correct translation), a put-in-order quiz
+with 2 to 4 decoy words learners confuse with the phrase's words, and a typed-answer quiz that
+accepts every correct way to write it. Show me each batch before saving. If a back has an
+"Example questions" section, offer to move it into quizzes.
+```
+
+Tools: `list_cards` → `update_card` (its `quizzes` replace the card's whole list, so the model sends
+the existing quizzes back too). If you later change a card's front or back, ask it to rewrite that
+card's quizzes, because they copy the text.
 
 ### 9. Attach your own recordings
 
