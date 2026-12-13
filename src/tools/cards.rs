@@ -60,8 +60,9 @@ pub struct UpdateCardParams {
         them all, send a list to replace them. To ADD a quiz you must send the existing quizzes too \
         (read them with `get_card` and send each one back with its `id` to keep it), plus the new \
         one without an id. A quiz copies the card's face or back into its prompt and options, so \
-        when you change a face or back, rewrite that card's quizzes in the same call. See \
-        `engramo://card-schema`."
+        when you change a face or back, rewrite that card's quizzes in the same call. Prompt = a \
+        short instruction in the learner's language (the catalog's back language), then the \
+        material on its own line in bold. See `engramo://card-schema`."
     )]
     pub quizzes: Option<Vec<AuthorQuiz>>,
     #[schemars(

@@ -347,6 +347,10 @@ They replace the automatic ones, so write the meaning question first.
   6. No \"all of the above\", no jokes, no notes in parentheses.
   7. When a card's face or back changes, rewrite its quizzes in the same update_card call: they copy
      the sides.
+  8. Prompt = a short instruction, then the material on its own line in **bold**, so the learner tells
+     the task from the content: \"Що означає це речення?\\n\\n**Mi hermano ha escrito...**\". Write the
+     instruction and the `explanation` in the learner's language (the catalog's back language, e.g.
+     Ukrainian for a Spanish-Ukrainian deck), never in English unless the back language is English.
 Knowledge cards (facts, concepts, code): 2 to 4 author quizzes of any of the three types: one fact
 each, plausible wrong options, always an `explanation`, code in fenced blocks (language-tagged),
 short typed answers.
@@ -355,19 +359,19 @@ Author quizzes for the card of Example 3's kind (face \"Mi hermano ha escrito un
 para explicarlo todo.\", back \"Мій брат написав дуже довгий лист, щоб усе пояснити.\"):
 [
   { \"type\": \"single_choice\",
-    \"prompt\": \"Mi hermano **ha escrito** un correo muy largo para explicarlo todo.\",
+    \"prompt\": \"Що означає це речення?\\n\\n**Mi hermano ha escrito un correo muy largo para explicarlo todo.**\",
     \"options\": [
       { \"text\": \"Мій брат написав дуже довгий лист, щоб усе пояснити.\", \"correct\": true },
       { \"text\": \"Моя сестра написала дуже довгий лист, щоб усе пояснити.\", \"correct\": false },
       { \"text\": \"Мій брат прочитав дуже довгий лист, щоб усе пояснити.\", \"correct\": false },
       { \"text\": \"Мій брат написав дуже короткий лист, щоб нічого не пояснювати.\", \"correct\": false } ],
-    \"explanation\": \"*ha escrito* = написав: pretérito perfecto of *escribir*, whose participle is irregular.\" },
+    \"explanation\": \"*ha escrito* = написав: pretérito perfecto від *escribir*, дієприкметник неправильний.\" },
   { \"type\": \"order\",
-    \"prompt\": \"Мій брат написав дуже довгий лист, щоб усе пояснити.\",
+    \"prompt\": \"Складіть речення іспанською:\\n\\n**Мій брат написав дуже довгий лист, щоб усе пояснити.**\",
     \"items\": [\"Mi\", \"hermano\", \"ha\", \"escrito\", \"un\", \"correo\", \"muy\", \"largo\", \"para\", \"explicarlo\", \"todo\"],
     \"decoys\": [\"escribido\", \"hermana\", \"corto\", \"leído\"] },
   { \"type\": \"typed_answer\",
-    \"prompt\": \"Мій брат написав дуже довгий лист, щоб усе пояснити.\",
+    \"prompt\": \"Перекладіть іспанською:\\n\\n**Мій брат написав дуже довгий лист, щоб усе пояснити.**\",
     \"answers\": [\"Mi hermano ha escrito un correo muy largo para explicarlo todo.\",
                 \"Mi hermano escribió un correo muy largo para explicarlo todo.\"] }
 ]\
@@ -1466,6 +1470,8 @@ mod tests {
             "rewrite its quizzes in the same update_card call",
             "REPLACE the\nwhole list",
             "get_card first",
+            "the material on its own line in **bold**",
+            "in the learner's language",
         ] {
             assert!(CARD_SCHEMA_DOC.contains(needle), "missing {needle}");
         }
