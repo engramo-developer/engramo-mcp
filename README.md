@@ -11,7 +11,8 @@ MCP server for [EngrAmo](https://engramo.app), the spaced-repetition flashcard p
 The hosted server at `https://mcp.engramo.app/` needs no installation. It supports OAuth 2.0 with Dynamic Client
 Registration: your client sends you to the EngrAmo sign-in page, you sign in with your EngrAmo email and password
 and approve — no API token to paste. There is no sign-up on that page, so create your account in the EngrAmo app
-first. EngrAmo is listed in the [Claude Connectors Directory](https://claude.ai/directory/engramo). Setup guides:
+first. EngrAmo is listed in the [Claude Connectors Directory](https://claude.ai/directory/engramo) and the ChatGPT
+app directory. Setup guides:
 [Claude](#claude-hosted-connector) and [ChatGPT](#use-in-chatgpt-remote-mcp-over-streamable-http);
 the public docs are at <https://engramo.app/connect/>. Step-by-step guides for non-technical users (Claude,
 ChatGPT, Gemini, and Claude Desktop / Antigravity with card audio) in English, Spanish, Ukrainian and Russian
@@ -143,7 +144,7 @@ Any MCP client works. Local [text-to-speech](#text-to-speech-bring-your-own-key)
 | Windsurf | GPT / Claude / Gemini | ✅ | [Windsurf](#windsurf) |
 | Gemini CLI | Gemini | ✅ | [Gemini CLI](#gemini-cli) |
 | Antigravity | Gemini / Claude / GPT | ✅ stdio / ❌ remote | [Antigravity](#antigravity) |
-| ChatGPT | OpenAI models | ❌ — remote connector only (OAuth); local TTS intentionally unavailable | [ChatGPT](#use-in-chatgpt-remote-mcp-over-streamable-http) |
+| ChatGPT | OpenAI models | ❌ — remote connector only (OAuth); local TTS intentionally unavailable | [ChatGPT](#use-in-chatgpt-remote-mcp-over-streamable-http) — install from the ChatGPT app directory, nothing to download |
 
 ## Claude Desktop
 
@@ -477,8 +478,7 @@ Text-to-speech is unavailable over the remote transport — use the stdio config
 
 ## Use in ChatGPT (remote MCP over Streamable HTTP)
 
-`engramo-mcp` also runs as a **remote** server, so it can be added to ChatGPT as a custom connector (developer
-mode) without installing anything locally. The hosted server at `https://mcp.engramo.app/` already works this way. This is the same binary — the `http` subcommand instead of the
+`engramo-mcp` also runs as a **remote** server, so ChatGPT can use it without installing anything locally. The hosted server at `https://mcp.engramo.app/` already works this way. This is the same binary — the `http` subcommand instead of the
 default `stdio` — so a self-hosted deployment serves both Claude Desktop users (stdio) and ChatGPT users
 (HTTP) from one codebase.
 
@@ -496,9 +496,11 @@ created, and once a session exists every later request on it must carry the same
 binary's build version, read from `Cargo.toml` at compile time) — handy for deployment health and
 version probes without an MCP handshake.
 
-In ChatGPT, enable developer mode (**Settings → Connectors → Advanced → Developer mode**), then add an app
-pointing at `https://mcp.engramo.app/` (or your own deployment's `https://<host>/`). ChatGPT signs you in
-through OAuth: sign in with your EngrAmo account and approve — no API token needs to be pasted. (Clients
+EngrAmo is listed in the ChatGPT app directory: in ChatGPT, open **Apps**, search for **EngrAmo** and click
+**Connect** ([step-by-step guide](docs/setup/en/chatgpt.md)). ChatGPT signs you in through OAuth: sign in with your
+EngrAmo account and approve — no API token needs to be pasted. To point ChatGPT at your own deployment instead,
+enable developer mode (**Settings → Apps & Connectors → Advanced settings → Developer mode**) and create an app
+with `https://<host>/` as the MCP server URL and OAuth authentication. (Clients
 without OAuth can instead send an EngrAmo API token from Settings → API Tokens as a static
 `Authorization: Bearer` header.) Once connected, prompts like *"Make me a 10-card Spanish restaurant deck"* or *"Turn this
 conversation into flashcards"* call `generate_catalog_with_cards` directly; open the result at
@@ -507,8 +509,6 @@ conversation into flashcards"* call `generate_catalog_with_cards` directly; open
 > `generate_card_audio` is never available through a ChatGPT connector — it's a remote connection, and local
 > [text-to-speech](#text-to-speech-bring-your-own-key) is `stdio`-only by design. To use your ChatGPT
 > account's models with local TTS, use [Codex](#codex) instead.
-
-> A listing in the public ChatGPT app directory is coming; until then, add the app in developer mode as above.
 
 ### ChatGPT plugin package (maintainers)
 
@@ -524,9 +524,10 @@ SHARE_TARGET_USER_ID=<uuid> ./chatgpt-plugin/build.sh   # → target/engramo-cha
 The script copies the icon from `mcpb/`, sets `version` from `Cargo.toml`, and fills the share-target account's
 user id into review test case 5 (`{{SHARE_TARGET_USER_ID}}`, kept out of git). `plugin.json` also carries the
 review metadata the portal imports read-only: 5 positive and 3 negative test cases, the demo video URL and the
-release notes (`extensions.com.openai.review` and `.publication`). Upload a new ZIP (**Plugins →
-EngrAmo → Upload new version**) only when the listing metadata changes; tool and server changes are picked up
-by **Rescan**. The domain-verification token served at `/.well-known/openai-apps-challenge` comes from the
+release notes (`extensions.com.openai.review` and `.publication`). The listing was approved on 2026-12-09
+(plugin 1.3.6). The directory serves the tool definitions scanned for the approved version, so a release that
+adds or changes tools needs a new version: **Plugins → EngrAmo → Create draft from ZIP**, **Rescan** on the MCPs
+tab, then submit it for review. Server changes that leave the tools as they are reach users on deploy. The domain-verification token served at `/.well-known/openai-apps-challenge` comes from the
 portal and is set as the `_OPENAI_APPS_CHALLENGE` substitution on the prod Cloud Build trigger, not in this repo.
 
 ## Bring-your-own-AI

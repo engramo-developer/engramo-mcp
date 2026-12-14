@@ -1,10 +1,11 @@
 # TDD: List engramo-mcp in public MCP directories (Claude, ChatGPT, MCP Registry, Antigravity)
 
-> **Status (2026-12-02):** mostly done.
+> **Status (2026-12-14):** done for Claude, ChatGPT and the MCP Registry; Antigravity is next.
 > - Listed in the Claude Connectors Directory (recorded in #112, 2026-10-26).
 > - Published to the MCP Registry as `app.engramo/mcp` (#110, 2026-10-17).
-> - ChatGPT app: submitted 2026-10-17, rejected 2026-11-02 over tool annotations, resubmitted 2026-11-05 (ZIP 1.3.3).
->   It was "in review" at the last update (`docs/directory-submission.md`).
+> - ChatGPT app: **approved and listed publicly on 2026-12-09** (plugin 1.3.6). Submitted 2026-10-17, rejected
+>   2026-11-02 over tool annotations, resubmitted 2026-11-05 (ZIP 1.3.3), rejected 2026-11-18 over undisclosed user
+>   data, resubmitted 2026-11-21 (ZIP 1.3.6). Record: `docs/directory-submission.md` §5a.
 >
 > Section 10 is the 2026-10-13 snapshot; 10.2 lists what merged.
 > Was: IN PROGRESS, 2026-10-13. Open questions resolved (section 1).
@@ -509,4 +510,4 @@ All three clients completed OAuth against dev, which still runs the build **with
 | 3 Privacy policy | engramo-landing #37 (2026-10-13) |
 | Submission content | #109 (2026-10-17); ChatGPT plugin package #107; review test cases + release notes in the ZIP #139 |
 | Claude listing | live; recorded in #112 (2026-10-26) |
-| ChatGPT app | annotations fixed (#106, #131), resubmitted 2026-11-05, in review at the last update |
+| ChatGPT app | annotations fixed (#106, #131), resubmitted 2026-11-05; internal plan ids dropped (#150), resubmitted 2026-11-21; approved and listed publicly 2026-12-09 |
