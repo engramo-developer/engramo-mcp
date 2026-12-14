@@ -241,9 +241,19 @@ About 2–3 minutes, recorded on prod with the reviewer account:
 
 ## 5a. ChatGPT submission record
 
-**Resubmitted 2026-11-05** at platform.openai.com/plugins (EngrAmo org), after the 2026-11-02 rejection. Plugin
-ZIP 1.3.3, server v1.3.3, 35 tools. Status: **in review**. The first submission (2026-10-17, ZIP 1.0.0, server
-v1.2.12) was rejected on 2026-11-02 over tool annotations (see §3).
+**Approved and listed publicly on 2026-12-09** (plugin 1.3.6, server v1.3.6, 35 tools), at
+platform.openai.com/plugins (EngrAmo org).
+
+| Date | Event |
+|---|---|
+| 2026-10-17 | Submitted (ZIP 1.0.0, server v1.2.12) |
+| 2026-11-02 | Rejected: tool annotations didn't match behavior (see §3) |
+| 2026-11-05 | Resubmitted (ZIP 1.3.3) |
+| 2026-11-18 | Rejected: tools returned user data the privacy policy didn't disclose, including nested and debug fields. Server 1.3.6 (#150) dropped the internal plan ids from `get_subscription_usage`; the privacy policy gained §1.7 Plan and Usage Data and §1.8 What Connected AI Apps Receive |
+| 2026-11-21 | Resubmitted (ZIP 1.3.6), with a per-tool data map in the Additional Submission Context note |
+| 2026-12-09 | Approved, listed publicly |
+
+The table below describes the 2026-11-05 submission; the 2026-11-21 one differed only as noted above.
 
 | Step | State |
 |---|---|
@@ -268,6 +278,11 @@ v1.2.12) was rejected on 2026-11-02 over tool annotations (see §3).
 
 **While in review:** keep the reviewer account, its ChatGPT connection and the seeded data intact; don't
 ship tool name/annotation/description changes to prod; don't upload a new ZIP unless asked.
+
+**After a release that adds or changes tools:** the directory keeps serving the tool definitions scanned for the
+approved version. Build a new ZIP, then **Create draft from ZIP** → MCPs tab → **Rescan** → submit for review, with
+an Additional Submission Context note listing the changed tools and any new user data with its privacy-policy
+section. Revoke the reviewer account's Connected apps first.
 
 **Policy gaps — closed 2026-11-03** (engramo-landing PRs #40, #41; both pages "Last updated: November 3, 2026"):
 - Privacy §1.6 covers shared, public and unlisted catalogs (public/unlisted are EngrAmo-published only; user
