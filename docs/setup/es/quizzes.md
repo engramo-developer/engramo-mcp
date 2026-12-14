@@ -1,0 +1,111 @@
+# Cuestionarios en tus tarjetas
+
+**Otros idiomas:** [English](../en/quizzes.md) · [Українська](../uk/quizzes.md) · [Русский](../ru/quizzes.md)
+
+Tu asistente de IA puede escribir preguntas de práctica en tus tarjetas. Son los **cuestionarios de
+autor**: pertenecen a la tarjeta y, en la app, sustituyen al ejercicio automático del mismo tipo. En lugar
+de opciones incorrectas al azar, recibes preguntas cercanas a la respuesta correcta, con opciones difíciles
+pero justas.
+
+## Cómo funciona
+
+Se admiten tres tipos:
+
+- **Opción única** (de 2 a 6 opciones, exactamente una correcta). Sustituye al automático «elige el significado».
+- **Ordenar** (de 2 a 12 palabras o fragmentos, más hasta 4 palabras señuelo). Sustituye al automático «construye la frase».
+- **Respuesta escrita** (de 1 a 5 respuestas aceptadas). Sustituye al automático «traduce y escribe».
+
+En la app respondes, pulsas **Check** (Comprobar) y después se muestra la explicación del ejercicio, así
+que escríbela o pídela. Una tarjeta admite hasta 10 cuestionarios. Las tarjetas sin cuestionarios de autor
+conservan los automáticos.
+
+**Conviene saber:**
+
+- El asistente envía los cuestionarios de una tarjeta como una lista completa. Para añadir uno, primero
+  lee la tarjeta y reenvía también los que ya tiene, para que no se pierda nada.
+- Los cuestionarios copian el anverso y el reverso de la tarjeta. Si cambias el texto, pide que reescriba
+  sus cuestionarios.
+- Las opciones incorrectas nunca incluyen una segunda respuesta correcta: un sinónimo o una variante que
+  tu idioma no distingue va a las respuestas aceptadas de una respuesta escrita.
+
+## Instrucciones listas para pegar
+
+### 1. Añadir cuestionarios a un mazo que ya tienes
+
+En tu app de IA elige el prompt `add_quizzes` (menú `/` o botón «prompts») e indica el id del catálogo.
+Si no, escribe:
+
+```text
+Usa el prompt add_quizzes para mi catálogo "Inglés para viajar" (id del catálogo <uuid>). Haz 10
+tarjetas cada vez y enséñame cada tanda antes de guardarla.
+```
+
+Tools: `list_cards` → `update_card` (o el prompt `add_quizzes`).
+
+### 2. Opciones difíciles para un mazo de idiomas
+
+```text
+Para cada tarjeta de mi mazo "Inglés para viajar" escribe una pregunta de opción única que pregunte el
+significado de la frase en inglés. Da de 3 a 5 opciones incorrectas en español que sean plausibles: misma
+longitud y registro, y cada una cambia solo una cosa (una palabra, la persona, una negación, un falso
+amigo). Nunca una segunda traducción correcta. Añade una explicación breve. Haz 10 tarjetas y espera mi
+visto bueno.
+```
+
+Tools: `list_cards` → `update_card`.
+
+### 3. Ordenar las palabras
+
+```text
+Para las frases de mi mazo "Inglés para viajar" añade un ejercicio de ordenar: las palabras en inglés en
+el orden correcto, más de 2 a 4 palabras señuelo que los alumnos confunden con ellas (por ejemplo "was"
+por "were"). La instrucción en español y el significado en español en negrita. Enséñame las primeras 5
+tarjetas antes de seguir.
+```
+
+Tools: `list_cards` → `update_card`.
+
+### 4. Respuesta escrita (traducción, hueco, formas verbales)
+
+```text
+Añade un ejercicio de respuesta escrita a cada tarjeta de mi mazo "Verbos en inglés". Pídeme traducir
+la frase al inglés e incluye todas las formas aceptadas (por ejemplo, el pasado simple y el present perfect
+cuando ambos encajen). En las tarjetas con verbo, pide también la forma verbal que falta, con la frase en
+negrita y una explicación de una línea sobre el tiempo verbal.
+```
+
+Tools: `list_cards` → `update_card`.
+
+### 5. Solo las tarjetas que aún no tienen cuestionarios
+
+```text
+En mi mazo "Inglés para viajar" busca las tarjetas que todavía no tienen cuestionarios y escríbelos solo
+para ellas: una pregunta de significado con opciones incorrectas plausibles, un ejercicio de ordenar y una
+respuesta escrita. No toques las tarjetas que ya los tienen. Al final dime cuántas tarjetas hiciste y
+cuántas saltaste.
+```
+
+Tools: `list_cards` → `update_card`.
+
+### 6. Corregir o sustituir el cuestionario de una tarjeta
+
+```text
+En mi mazo "Inglés para viajar", tarjeta "Where is the station?": las opciones incorrectas de su pregunta
+de significado son demasiado fáciles. Lee la tarjeta, sustituye ese cuestionario por uno más difícil (mismo
+idioma y longitud, un detalle cambiado en cada opción incorrecta) y deja los demás cuestionarios como están.
+```
+
+Tools: `get_card` → `update_card`.
+
+### 7. Un mazo nuevo con cuestionarios incluidos
+
+```text
+Crea un mazo de EngrAmo "Inglés en el restaurante" con 12 frases útiles (inglés en el anverso, español
+en el reverso, diccionario para las palabras clave). Da a cada tarjeta de 2 a 3 cuestionarios: una pregunta
+de significado con opciones incorrectas plausibles, un ejercicio de ordenar con señuelos y una respuesta
+escrita. Añade una explicación a cada uno.
+```
+
+Tools: `generate_catalog_with_cards` (tarjetas con `quizzes`). Para añadir cuestionarios a un mazo que ya tienes, usa la instrucción 1.
+
+[Volver a las guías de configuración](README.md)

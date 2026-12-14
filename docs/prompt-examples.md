@@ -17,7 +17,7 @@ so it doesn't use your EngrAmo plan's AI quotas. Card audio uses your own Gemini
   [from a YouTube video](#5a-clip-cards-from-a-youtube-video)
 - [Improve decks](#improve-decks): [add cards](#6-add-more-cards-to-a-deck) ·
   [add audio](#7-add-audio-to-a-deck-you-already-have) · [restyle and fix](#8-restyle-or-fix-cards) ·
-  [add quizzes](#8a-add-quizzes-to-a-deck) ·
+  [add quizzes](#8a-add-quizzes-to-a-deck) · [quiz prompts](#8b-more-quiz-prompts-in-four-languages) ·
   [your own recordings](#9-attach-your-own-recordings)
 - [Study](#study): [start learning](#10-start-learning-a-deck) · [learning path](#11-build-a-learning-path) ·
   [search](#12-find-cards-across-all-your-decks) · [shadowing](#13-speaking-practice-shadowing)
@@ -166,6 +166,21 @@ accepts every correct way to write it. Show me each batch before saving. If a ba
 Tools: `list_cards` → `update_card` (its `quizzes` replace the card's whole list, so the model sends
 the existing quizzes back too). If you later change a card's front or back, ask it to rewrite that
 card's quizzes, because they copy the text.
+
+### 8b. More quiz prompts in four languages
+
+Hard choices, put-in-order, typed answers, quizzes only for cards without them, and a new deck with
+quizzes built in:
+
+```text
+Make a new EngrAmo deck "Spanish at the restaurant" with 12 useful phrases (Spanish on the front,
+English on the back). Give every card 2 to 3 quizzes: a meaning question with plausible wrong options,
+a put-in-order quiz with decoy words, and a typed answer. Add an explanation to each quiz.
+```
+
+Tools: `generate_catalog_with_cards` (cards with `quizzes`), or `list_cards` → `update_card` for decks you
+already have. Seven prompts per page: [English](setup/en/quizzes.md) · [Español](setup/es/quizzes.md) ·
+[Українська](setup/uk/quizzes.md) · [Русский](setup/ru/quizzes.md).
 
 ### 9. Attach your own recordings
 

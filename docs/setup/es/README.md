@@ -52,6 +52,8 @@ Más ideas listas para pegar (en inglés): [ejemplos de mensajes](../../prompt-e
 
 Tarjetas a partir de un vídeo de YouTube, con instrucciones listas para pegar: [mazos de YouTube](youtube.md).
 
+Cuestionarios en tus tarjetas, con instrucciones listas para pegar: [cuestionarios](quizzes.md).
+
 ## Dejar de usar EngrAmo en una aplicación
 
 Abre la app de EngrAmo, ve a **Settings → Connected apps** (Ajustes → Aplicaciones conectadas) y revoca el
