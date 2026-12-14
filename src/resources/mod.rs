@@ -293,12 +293,18 @@ upload_media returned the id; the image shows as a chip, the https link is tappa
 }
 
 === Author quizzes (the card's own questions) ===
-A card can carry `quizzes`: questions you write for it. When a card has an author quiz of a type, the
+A card can carry `quizzes`: questions you write for it. When a card has an author quiz of one of these three types, the
 learner gets it INSTEAD of the automatic quiz of that type (author quiz replaces automatic quiz):
   single_choice  replaces the automatic \"pick the meaning\"
   order          replaces the automatic \"build the phrase\"
   typed_answer   replaces the automatic \"translate and type\"
-These three are the only types accepted today. Any other `type` is rejected (400 QUIZ_INVALID).
+Four more types are AUTHOR-ONLY: they have no automatic twin, so they never replace anything; they
+are added to the card's rotation next to the automatic quizzes (and next to the three above):
+  multi_choice   \"select all that apply\"
+  true_false     a statement the learner marks true or false
+  cloze          fill in the blanks of a text (gaps written in the prompt)
+  match          pair up the left and right sides
+Any other `type` is rejected (400 QUIZ_INVALID).
 
 Where: `quizzes` is a list on generate_card, generate_cards (per card), generate_catalog_with_cards
 (per card) and update_card; get_card and list_cards return it. Send it next to `face` and `back`.
@@ -308,12 +314,21 @@ whole list. So to add one quiz, get_card first and send the existing quizzes bac
 
 Quiz fields (JSON, camelCase):
   id            UUID      Optional. Send back an existing quiz's id to keep it; omit it for a new quiz.
-  type          String    REQUIRED. \"single_choice\" | \"order\" | \"typed_answer\".
+  type          String    REQUIRED. \"single_choice\" | \"multi_choice\" | \"true_false\" |
+                          \"typed_answer\" | \"cloze\" | \"order\" | \"match\".
   formatVersion int       Optional, default 1 (Markdown version of every text field).
-  prompt        String    REQUIRED. The question, Markdown, never empty, at most 8 KiB.
+  prompt        String    REQUIRED. The question, Markdown, never empty, at most 8 KiB. For true_false
+                          it is the statement; for cloze it is the text with its gaps.
   explanation   String    Optional but recommended. Shown after the answer, Markdown, at most 4 KiB.
   options       [{text, correct}]  single_choice ONLY. 2 to 6 options, exactly one `correct: true`,
                           texts distinct, each at most 2 KiB.
+  options       [{text, correct}]  multi_choice ONLY (same field). 2 to 6 options, AT LEAST ONE
+                          `correct: true` (several allowed), texts distinct, each at most 2 KiB.
+  answer        bool      true_false ONLY. REQUIRED: true when the statement in `prompt` is true.
+  pairs         [{left, right}]  match ONLY. 2 to 6 pairs, one line each (at most 300 bytes);
+                          the lefts are distinct and the rights are distinct.
+  (cloze has no own field: the gaps are in `prompt`, written {{c1::answer}} or
+                          {{c1::answer::hint}}; see the cloze rules below.)
   answers       String[]  typed_answer ONLY. 1 to 5 accepted answers, one line each, at most 200
                           characters (and 300 bytes) each.
   caseSensitive bool      typed_answer ONLY. Default false.
@@ -321,7 +336,14 @@ Quiz fields (JSON, camelCase):
                           each, at most 300 bytes.
   decoys        String[]  order ONLY. Optional, at most 4 decoys, one line each, distinct, never
                           equal to an item.
-All text is Markdown (no images, no `media:` links); items, decoys and answers are single lines.
+All text is Markdown (no images, no `media:` links); items, decoys, answers and pair sides are
+single lines.
+
+Cloze gaps: `{{cN::answer}}` or `{{cN::answer::hint}}` in the prompt, also inside code fences.
+N is 1 to 99 (use c1, c2, c3 ...; every gap is asked). The answer is one line of at most 100
+characters, no `::` and no `}}`; the hint is optional, one line of at most 60 characters, no `::`.
+A gap cannot hold another gap. A prompt needs 1 to 10 gaps. A literal `{{c1::` cannot be written
+in a cloze quiz (there is no escape). A malformed gap is a 400 QUIZ_INVALID on quizzes[i].prompt.
 
 Limits per card: at most 10 quizzes and 64 KiB of quizzes in total (a plan may set other limits;
 the error names them). A violation is a 400 QUIZ_INVALID whose message starts with the path of the
@@ -351,9 +373,46 @@ They replace the automatic ones, so write the meaning question first.
      the task from the content: \"Що означає це речення?\\n\\n**Mi hermano ha escrito...**\". Write the
      instruction and the `explanation` in the learner's language (the catalog's back language, e.g.
      Ukrainian for a Spanish-Ukrainian deck), never in English unless the back language is English.
-Knowledge cards (facts, concepts, code): 2 to 4 author quizzes of any of the three types: one fact
-each, plausible wrong options, always an `explanation`, code in fenced blocks (language-tagged),
-short typed answers.
+Knowledge cards (facts, concepts, code): 2 to 4 author quizzes: one fact each, plausible wrong
+options, always an `explanation`, code in fenced blocks (language-tagged), short typed answers.
+When to use each type (the four author-only ones ADD to the rotation, they replace nothing):
+  - multi_choice: a fact with several right answers (\"which of these ...\"); make the wrong options
+    plausible and keep the right ones from being the longest. Never a single right option (use
+    single_choice then).
+  - true_false: one claim that is clearly true or false; write false statements as a typical
+    misconception, not a trick. Alternate true and false across a card's quizzes.
+  - cloze: a sentence, definition or code line with the key terms blanked; blank the word that
+    carries the meaning, 1 to 3 gaps, a hint when several answers fit.
+  - match: 3 to 5 related pairs (term - definition, word - translation, function - result).
+  - typed_answer: a short recall with a few accepted spellings.
+Language cards: single_choice, order and typed_answer cover the meaning; add a cloze (the sentence
+with the verb or key word blanked, the meaning of the blanked word as a short hint, at most 60 characters) or a match (word - translation)
+only when the card holds enough material.
+
+Author-only quiz examples (knowledge card about Rust threads):
+[
+  { \"type\": \"multi_choice\",
+    \"prompt\": \"Select all that apply: which types let two threads share a counter?\\n\\n**Share a counter between threads**\",
+    \"options\": [
+      { \"text\": \"`Arc<Mutex<i32>>`\", \"correct\": true },
+      { \"text\": \"`Arc<AtomicI32>`\", \"correct\": true },
+      { \"text\": \"`Rc<RefCell<i32>>`\", \"correct\": false },
+      { \"text\": \"`&mut i32` moved into both closures\", \"correct\": false } ],
+    \"explanation\": \"`Rc` and `RefCell` are not thread-safe.\" },
+  { \"type\": \"true_false\",
+    \"prompt\": \"True or false?\\n\\n**When `main` returns, spawned threads keep running until they finish.**\",
+    \"answer\": false,
+    \"explanation\": \"The process ends with `main`, killing the spawned threads.\" },
+  { \"type\": \"cloze\",
+    \"prompt\": \"Fill in the blanks:\\n\\n```rust\\nlet h = thread::{{c1::spawn}}(|| work());\\nh.{{c2::join::waits}}().unwrap();\\n```\",
+    \"explanation\": \"`join` blocks until the thread ends.\" },
+  { \"type\": \"match\",
+    \"prompt\": \"Match each type with its job:\",
+    \"pairs\": [
+      { \"left\": \"`Mutex`\", \"right\": \"one thread at a time\" },
+      { \"left\": \"`Arc`\", \"right\": \"shared ownership across threads\" },
+      { \"left\": \"`mpsc`\", \"right\": \"message passing\" } ] }
+]
 
 Author quizzes for the card of Example 3's kind (face \"Mi hermano ha escrito un correo muy largo
 para explicarlo todo.\", back \"Мій брат написав дуже довгий лист, щоб усе пояснити.\"):
@@ -393,8 +452,8 @@ pub fn list_all() -> ListResourcesResult {
             "CardContent JSON schema with validation rules (richText R1-R5, Markdown markup R6-R10 \
              and its error codes) and 10 annotated examples (simple, rich-text styled, \
              language-learning with dictionary, user-supplied audio, YouTube clip, Markdown \
-             code/list/table/media/image) and the author `quizzes` (single_choice, order, \
-             typed_answer: shapes, limits, how to write hard options). \
+             code/list/table/media/image) and the author `quizzes` (single_choice, multi_choice, \
+             true_false, typed_answer, cloze, order, match: shapes, limits, how to write hard options). \
              Read this before creating cards to avoid richText validation failures.",
             "text/plain",
         ),
@@ -1424,9 +1483,18 @@ mod tests {
                 "type {t} undocumented"
             );
         }
-        // The four R2b types are not advertised yet.
-        for t in ["multi_choice", "true_false", "cloze", "\"match\""] {
-            assert!(!CARD_SCHEMA_DOC.contains(t), "{t} must not be documented");
+        assert_eq!(QUIZ_TYPES.len(), 7);
+        // The four author-only types say so, and a replaced type is not claimed for them.
+        for needle in [
+            "AUTHOR-ONLY",
+            "they never replace anything",
+            "{{c1::answer::hint}}",
+            "AT LEAST ONE",
+            "true_false ONLY",
+            "match ONLY",
+            "no escape",
+        ] {
+            assert!(CARD_SCHEMA_DOC.contains(needle), "missing {needle}");
         }
         assert!(CARD_SCHEMA_DOC.contains("Author quizzes"));
         assert!(CARD_SCHEMA_DOC.contains("QUIZ_INVALID"));
@@ -1447,6 +1515,11 @@ mod tests {
             format!("at most {QUIZ_TYPED_ANSWER_MAX_CHARS}\n                          characters"),
             format!("{QUIZ_ORDER_ITEMS_MIN} to {QUIZ_ORDER_ITEMS_MAX} items"),
             format!("at most {QUIZ_ORDER_DECOYS_MAX} decoys"),
+            format!("{QUIZ_MATCH_PAIRS_MIN} to {QUIZ_MATCH_PAIRS_MAX} pairs"),
+            format!("{QUIZ_CLOZE_GAPS_MIN} to {QUIZ_CLOZE_GAPS_MAX} gaps"),
+            format!("N is {QUIZ_CLOZE_NUMBER_MIN} to {QUIZ_CLOZE_NUMBER_MAX}"),
+            format!("at most {QUIZ_CLOZE_ANSWER_MAX_CHARS}\ncharacters"),
+            format!("at most {QUIZ_CLOZE_HINT_MAX_CHARS} characters"),
             format!("at most {}.", kib(QUIZ_PROMPT_MAX_BYTES)),
             format!("at most {}.", kib(QUIZ_EXPLANATION_MAX_BYTES)),
             format!("each at most {}", kib(QUIZ_OPTION_MAX_BYTES)),

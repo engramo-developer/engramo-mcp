@@ -149,9 +149,11 @@ cards you already started learning are archived, not lost).
 
 ### 8a. Add quizzes to a deck
 
-Cards can carry their own quiz questions (single choice, put in order, typed answer). A quiz you add
-replaces the automatic quiz of the same type, so you control the wrong options: they stay close to
-the right answer instead of being random sentences. Ready-made prompt: `add_quizzes` (pick it in your
+Cards can carry their own quiz questions: single choice, put in order and typed answer (each replaces
+the automatic quiz of the same type, so you control the wrong options: they stay close to the right
+answer instead of being random sentences), plus four author-only types that replace nothing and join
+the card's rotation: select all that apply, true or false, fill in the blanks (`{{c1::answer}}` or
+`{{c1::answer::hint}}` in the text) and match (2 to 6 pairs). Ready-made prompt: `add_quizzes` (pick it in your
 AI app and give it the catalog id), or paste:
 
 ```text
@@ -169,8 +171,16 @@ card's quizzes, because they copy the text.
 
 ### 8b. More quiz prompts in four languages
 
-Hard choices, put-in-order, typed answers, quizzes only for cards without them, and a new deck with
-quizzes built in:
+Hard choices, put-in-order, typed answers, select all that apply, true or false, fill in the blanks,
+match, quizzes only for cards without them, and a new deck with quizzes built in:
+
+```text
+In my "Rust basics" deck add to each card a true-or-false quiz (the false statements are typical
+misconceptions) and a fill-in-the-blanks quiz that blanks the key words of the code example as
+{{c1::...}}. Add a "select all that apply" quiz where the back lists several facts. Write the
+instruction in English with the material in bold, and add an explanation to each quiz.
+```
+
 
 ```text
 Make a new EngrAmo deck "Spanish at the restaurant" with 12 useful phrases (Spanish on the front,
@@ -179,7 +189,7 @@ a put-in-order quiz with decoy words, and a typed answer. Add an explanation to 
 ```
 
 Tools: `generate_catalog_with_cards` (cards with `quizzes`), or `list_cards` → `update_card` for decks you
-already have. Seven prompts per page: [English](setup/en/quizzes.md) · [Español](setup/es/quizzes.md) ·
+already have. Ten prompts per page: [English](setup/en/quizzes.md) · [Español](setup/es/quizzes.md) ·
 [Українська](setup/uk/quizzes.md) · [Русский](setup/ru/quizzes.md).
 
 ### 9. Attach your own recordings

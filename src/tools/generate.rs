@@ -72,8 +72,9 @@ pub struct GenerateCardParams {
     #[schemars(extend("type" = "object"))]
     pub back: CardContent,
 
-    /// Optional author quizzes of this card (types `single_choice`, `order`, `typed_answer`).
-    /// An author quiz replaces the automatic quiz of the same type. Read the "Author quizzes"
+    /// Optional author quizzes of this card (types `single_choice`, `multi_choice`, `true_false`,
+    /// `typed_answer`, `cloze`, `order`, `match`). `single_choice`, `order` and `typed_answer`
+    /// replace the automatic quiz of the same type; the other four are added to the rotation. Read the "Author quizzes"
     /// section of `engramo://card-schema` first (shapes, limits, how to write hard options).
     pub quizzes: Option<Vec<AuthorQuiz>>,
 }
@@ -90,8 +91,9 @@ pub struct CardInputParams {
     /// Back of the card. Read `engramo://card-schema` for the complete schema, validation rules,
     /// and annotated examples. Same rich-text rules as `face`.
     pub back: CardContent,
-    /// Optional author quizzes of this card (types `single_choice`, `order`, `typed_answer`).
-    /// An author quiz replaces the automatic quiz of the same type. Read the "Author quizzes"
+    /// Optional author quizzes of this card (types `single_choice`, `multi_choice`, `true_false`,
+    /// `typed_answer`, `cloze`, `order`, `match`). `single_choice`, `order` and `typed_answer`
+    /// replace the automatic quiz of the same type; the other four are added to the rotation. Read the "Author quizzes"
     /// section of `engramo://card-schema` first (shapes, limits, how to write hard options).
     pub quizzes: Option<Vec<AuthorQuiz>>,
 }
@@ -2909,6 +2911,34 @@ mod tests {
             .unwrap();
         let body = card_request_body(&server).await;
         assert_eq!(body["quizzes"], json!([typed_quiz()]));
+    }
+
+    #[tokio::test]
+    async fn test_generate_card_forwards_author_only_quiz_types() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/cards"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(card_dto_json()))
+            .mount(&server)
+            .await;
+        let quizzes = json!([
+            {"type": "true_false", "prompt": "p", "answer": false},
+            {"type": "match", "prompt": "p",
+             "pairs": [{"left": "a", "right": "b"}, {"left": "c", "right": "d"}]},
+            {"type": "cloze", "prompt": "x {{c1::y::h}}"},
+            {"type": "multi_choice", "prompt": "p",
+             "options": [{"text": "a", "correct": true}, {"text": "b", "correct": true}]}
+        ]);
+        let params: GenerateCardParams = serde_json::from_value(json!({
+            "face": {"text": "a"}, "back": {"text": "b"}, "quizzes": quizzes
+        }))
+        .unwrap();
+        let result = make_server(&server.uri())
+            .generate_card(Parameters(params))
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true));
+        assert_eq!(card_request_body(&server).await["quizzes"], quizzes);
     }
 
     #[tokio::test]

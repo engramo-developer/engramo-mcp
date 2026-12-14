@@ -3,16 +3,25 @@
 **Other languages:** [Español](../es/quizzes.md) · [Українська](../uk/quizzes.md) · [Русский](../ru/quizzes.md)
 
 Your AI assistant can write quiz questions onto your cards. These are **author quizzes**: they belong to
-the card and, in the app, they replace the automatic quiz of the same type. So instead of random wrong
-options, you get questions that are close to the right answer, with hard but fair choices.
+the card and, in the app, the first three types below replace the automatic quiz of the same type. So instead
+of random wrong options, you get questions that are close to the right answer, with hard but fair choices.
 
 ## How it works
 
-Three quiz types are supported:
+Seven quiz types are supported. The first three replace the automatic quiz of the same type:
 
 - **Single choice** (2 to 6 options, exactly one correct). Replaces the automatic "pick the meaning".
 - **Put in order** (2 to 12 words or chunks, plus up to 4 decoy words). Replaces the automatic "build the phrase".
 - **Typed answer** (1 to 5 accepted answers). Replaces the automatic "translate and type".
+
+Four more types are **author-only**: the app has no automatic version of them, so they never replace
+anything. They are added to the card's rotation, next to its other quizzes:
+
+- **Select all that apply** (2 to 6 options, at least one correct). For facts with several right answers.
+- **True or false** (a statement and whether it is true). For one clear claim or a common misconception.
+- **Fill in the blanks** (1 to 10 gaps in the text, written `{{c1::answer}}` or `{{c1::answer::hint}}`;
+  an answer is up to 100 characters, a hint up to 60). Works in sentences and in code.
+- **Match** (2 to 6 pairs, one line per side, no repeated side). For term and definition, word and translation.
 
 In the app you answer, tap **Check**, and then the quiz's explanation is shown, so write or ask for one.
 A card holds up to 10 quizzes. Cards without author quizzes keep the automatic ones.
@@ -103,5 +112,38 @@ to each quiz.
 ```
 
 Tools: `generate_catalog_with_cards` (cards with `quizzes`). To add quizzes to a deck you already have, use prompt 1.
+
+### 8. Select all that apply and true or false
+
+```text
+For each card of my "Biology: the cell" deck add a "select all that apply" quiz (4 to 5 options, at
+least two correct, wrong options that are plausible) when the back lists several facts, and a true or
+false quiz with one clear statement; make the false statements typical misconceptions. Write the
+instruction in English, put the statement in bold, and add a one-line explanation. Do 10 cards, then
+wait for my OK.
+```
+
+Tools: `list_cards` → `update_card`.
+
+### 9. Fill in the blanks
+
+```text
+In my "Spanish verbs" deck add a fill-in-the-blanks quiz to every card that has an example sentence:
+blank the verb form as {{c1::...}} and put a short English meaning of the blanked word in the hint, for
+example "Ayer {{c1::comí::to eat}} paella." For my "Rust basics" deck blank the key words in the code
+examples. 1 to 3 gaps per quiz, and an explanation of each answer.
+```
+
+Tools: `list_cards` → `update_card`.
+
+### 10. Match pairs
+
+```text
+For my "Spanish for travel" deck group the cards in sets of 4 to 5 related words (food, transport,
+hotel) and add one match quiz per set to the first card of the set: the Spanish word on the left, the
+English on the right, no side repeated. Show me the sets before you save.
+```
+
+Tools: `list_cards` → `update_card`.
 
 [Back to the setup guides](README.md)
