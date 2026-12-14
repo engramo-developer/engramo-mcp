@@ -262,7 +262,11 @@ pub fn build_youtube_catalog_params(
         let mut back = CardContent::plain(c.translation);
         back.rich_text = c.translation_rich_text;
         check_card_youtube(&format!("clips[{i}]"), &face, &back)?;
-        cards.push(CardInputParams { face, back });
+        cards.push(CardInputParams {
+            face,
+            back,
+            quizzes: None,
+        });
     }
     Ok(GenerateCatalogWithCardsParams {
         name: p.name,
@@ -903,6 +907,13 @@ mod tests {
                 "rich_text": spans
             }]));
             assert_rejected(p, "card content too large").await;
+        }
+
+        #[test]
+        fn test_build_youtube_catalog_params_sets_no_quizzes() {
+            let out = build_youtube_catalog_params(req(vec![clip(1_000, 3_000)])).unwrap();
+            assert!(!out.cards.is_empty());
+            assert!(out.cards.iter().all(|c| c.quizzes.is_none()));
         }
 
         #[test]

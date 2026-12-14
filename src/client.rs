@@ -1464,6 +1464,7 @@ mod tests {
         let short = Duration::from_millis(200);
         let id = Uuid::new_v4();
         let update = UpdateCardRequest {
+            quizzes: None,
             catalog_ids: vec![id],
             order_number: 0,
             face: None,
@@ -1706,6 +1707,7 @@ mod tests {
             .await;
 
         let req = CreateCardRequest {
+            quizzes: None,
             catalog_id: None,
             face: CardContent::plain("Q?"),
             back: CardContent::plain("A."),
@@ -2287,6 +2289,7 @@ mod tests {
             .await;
 
         let req = UpdateCardRequest {
+            quizzes: None,
             catalog_ids: vec![mock_id()],
             order_number: 1,
             face: Some(CardContentPatch::text("Updated")),
@@ -2320,6 +2323,7 @@ mod tests {
             .await;
 
         let req = UpdateCardRequest {
+            quizzes: None,
             catalog_ids: vec![catalog_id],
             order_number: 1,
             face: Some(CardContentPatch::text("Updated")),
@@ -2347,6 +2351,7 @@ mod tests {
             .await;
 
         let req = UpdateCardRequest {
+            quizzes: None,
             catalog_ids: vec![mock_id()],
             order_number: 1,
             face: Some(CardContentPatch::text("X")),
@@ -2473,10 +2478,12 @@ mod tests {
             visibility: None,
             cards: vec![
                 CardInput {
+                    quizzes: None,
                     face: CardContent::plain("Q1"),
                     back: CardContent::plain("A1"),
                 },
                 CardInput {
+                    quizzes: None,
                     face: CardContent::plain("Q2"),
                     back: CardContent::plain("A2"),
                 },

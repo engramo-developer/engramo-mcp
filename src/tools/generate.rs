@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use crate::dto::CardContent;
+use crate::dto::{AuthorQuiz, CardContent};
 
 /// Upper bound on cards per `generate_cards` / `generate_catalog_with_cards` call. Keeps one
 /// MCP call from turning into an unbounded run of sequential upstream requests.
@@ -71,6 +71,11 @@ pub struct GenerateCardParams {
     /// do not leave it empty. Same `upload_media` rule as `face` for `audioId`/`visualId`.
     #[schemars(extend("type" = "object"))]
     pub back: CardContent,
+
+    /// Optional author quizzes of this card (types `single_choice`, `order`, `typed_answer`).
+    /// An author quiz replaces the automatic quiz of the same type. Read the "Author quizzes"
+    /// section of `engramo://card-schema` first (shapes, limits, how to write hard options).
+    pub quizzes: Option<Vec<AuthorQuiz>>,
 }
 
 /// A single card entry inside [`GenerateCatalogWithCardsParams`].
@@ -85,6 +90,10 @@ pub struct CardInputParams {
     /// Back of the card. Read `engramo://card-schema` for the complete schema, validation rules,
     /// and annotated examples. Same rich-text rules as `face`.
     pub back: CardContent,
+    /// Optional author quizzes of this card (types `single_choice`, `order`, `typed_answer`).
+    /// An author quiz replaces the automatic quiz of the same type. Read the "Author quizzes"
+    /// section of `engramo://card-schema` first (shapes, limits, how to write hard options).
+    pub quizzes: Option<Vec<AuthorQuiz>>,
 }
 
 /// Params for `generate_catalog_with_cards`.
@@ -225,6 +234,7 @@ mod tests {
 
         make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face: CardContent::plain("Ellos \testán"),
                 back: CardContent::plain("They\tare"),
@@ -277,6 +287,7 @@ mod tests {
 
         make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face,
                 back: CardContent::plain("They are living in Madrid."),
@@ -320,6 +331,7 @@ mod tests {
         .unwrap();
         make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face: CardContent::plain("q"),
                 back,
@@ -352,6 +364,7 @@ mod tests {
         back.rich_text = Some(vec![serde_json::from_value(json!({"text": "t"})).unwrap()]);
         let res = make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face: CardContent::plain("q"),
                 back,
@@ -372,6 +385,7 @@ mod tests {
             .generate_cards(Parameters(GenerateCardsParams {
                 catalog_id: mock_id().to_string(),
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face: CardContent::plain("q"),
                     back,
                 }],
@@ -390,6 +404,7 @@ mod tests {
         let server = MockServer::start().await;
         let res = make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face: CardContent::plain("q"),
                 back: markup_side(&"a".repeat(crate::server::MAX_MARKUP_SOURCE_BYTES + 1)),
@@ -416,6 +431,7 @@ mod tests {
             .generate_catalog_with_cards(Parameters(GenerateCatalogWithCardsParams {
                 name: "Test".to_string(),
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face: CardContent::plain("q"),
                     back: markup_side("- a\n\t- b"),
                 }],
@@ -449,6 +465,7 @@ mod tests {
             .generate_cards(Parameters(GenerateCardsParams {
                 catalog_id: mock_id().to_string(),
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face: CardContent::plain("q"),
                     back: markup_side("- a\n\t- b"),
                 }],
@@ -475,6 +492,7 @@ mod tests {
 
         make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face: CardContent::plain("Hello 🌍 world"),
                 back: CardContent::plain("Answer 👍"),
@@ -499,6 +517,7 @@ mod tests {
         // \r\n line ending → \r stripped, \n kept; \x00 (null) stripped.
         make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face: CardContent::plain("line1\r\nline2\x00end"),
                 back: CardContent::plain("ok"),
@@ -530,6 +549,7 @@ mod tests {
                 tags: None,
                 visibility: None,
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face: CardContent::plain("Ellos \testán"),
                     back: CardContent::plain("They\tare"),
                 }],
@@ -579,6 +599,7 @@ mod tests {
             .generate_catalog_with_cards(Parameters(GenerateCatalogWithCardsParams {
                 name: "Clips".to_string(),
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face,
                     back: CardContent::plain("The bill, please?"),
                 }],
@@ -611,6 +632,7 @@ mod tests {
             ..Default::default()
         };
         let ok = || CardInputParams {
+            quizzes: None,
             face: yt_face("M7lc1UVf-VE", 0, 1000),
             back: CardContent::plain("b"),
         };
@@ -631,10 +653,12 @@ mod tests {
     async fn test_generate_cards_existing_catalog_rejects_bad_clip_without_http() {
         let server = MockServer::start().await;
         let ok = CardInputParams {
+            quizzes: None,
             face: yt_face("M7lc1UVf-VE", 0, 1000),
             back: CardContent::plain("b"),
         };
         let bad = CardInputParams {
+            quizzes: None,
             face: yt_face("M7lc1UVf-VE", 0, 100),
             back: CardContent::plain("b"),
         };
@@ -664,6 +688,7 @@ mod tests {
         face.youtube_status = Some("ok".to_string());
         make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face,
                 back: CardContent::plain("The bill, please?"),
@@ -691,6 +716,7 @@ mod tests {
         face.visual_type = Some(crate::dto::VisualType::Image);
         let res = make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face,
                 back: CardContent::plain("b"),
@@ -722,6 +748,7 @@ mod tests {
                 tags: None,
                 visibility: None,
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face: CardContent::plain("Face"),
                     back: CardContent::plain("Back"),
                 }],
@@ -766,6 +793,7 @@ mod tests {
                 tags: None,
                 visibility: Some("unlisted".to_string()),
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face: CardContent::plain("a"),
                     back: CardContent::plain("b"),
                 }],
@@ -796,6 +824,7 @@ mod tests {
                 tags: None,
                 visibility: None,
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face: CardContent::plain("Face"),
                     back: CardContent::plain("Back"),
                 }],
@@ -826,6 +855,7 @@ mod tests {
 
         let result = make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face: CardContent::plain("What is ownership?"),
                 back: CardContent::plain("Every value has one owner."),
@@ -846,6 +876,7 @@ mod tests {
 
         let result = make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: Some(mock_id().to_string()),
                 face: CardContent::plain("What is ownership?"),
                 back: CardContent::plain("Every value has one owner."),
@@ -860,6 +891,7 @@ mod tests {
         let server = MockServer::start().await;
         let result = make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: Some("not-a-uuid".to_string()),
                 face: CardContent::plain("Q"),
                 back: CardContent::plain("A"),
@@ -892,6 +924,7 @@ mod tests {
 
         let result = make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face: CardContent::plain("Q"),
                 back: CardContent::plain("A"),
@@ -922,6 +955,7 @@ mod tests {
 
         let result = make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face: CardContent::plain("Q"),
                 back: CardContent::plain("A"),
@@ -942,6 +976,7 @@ mod tests {
 
         let result = make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: Some(mock_id().to_string()),
                 face: CardContent::plain("Q"),
                 back: CardContent::plain("A"),
@@ -956,6 +991,7 @@ mod tests {
     async fn test_generate_card_network_failure_returns_error() {
         let result = make_server(&dead_uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face: CardContent::plain("Q"),
                 back: CardContent::plain("A"),
@@ -989,10 +1025,12 @@ mod tests {
                 visibility: None,
                 cards: vec![
                     CardInputParams {
+                        quizzes: None,
                         face: CardContent::plain("What is ownership?"),
                         back: CardContent::plain("Every value has one owner."),
                     },
                     CardInputParams {
+                        quizzes: None,
                         face: CardContent::plain("What is borrowing?"),
                         back: CardContent::plain("Temporary access without ownership."),
                     },
@@ -1029,6 +1067,7 @@ mod tests {
                 visibility: None,
                 cards: (0..cards_created)
                     .map(|i| CardInputParams {
+                        quizzes: None,
                         face: CardContent::plain(format!("Q{i}")),
                         back: CardContent::plain(format!("A{i}")),
                     })
@@ -1108,6 +1147,7 @@ mod tests {
                 tags: None,
                 visibility: None,
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face: CardContent::plain("Q"),
                     back: CardContent::plain("A"),
                 }],
@@ -1170,6 +1210,7 @@ mod tests {
     fn n_cards(n: usize) -> Vec<CardInputParams> {
         (0..n)
             .map(|i| CardInputParams {
+                quizzes: None,
                 face: CardContent::plain(format!("Q{i}")),
                 back: CardContent::plain(format!("A{i}")),
             })
@@ -1239,6 +1280,7 @@ mod tests {
                 tags: None,
                 visibility: None,
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face: CardContent::plain("Q"),
                     back: CardContent::plain("A"),
                 }],
@@ -1303,6 +1345,7 @@ mod tests {
 
         make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face,
                 back: CardContent::plain("to run"),
@@ -1344,6 +1387,7 @@ mod tests {
                 tags: None,
                 visibility: None,
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face,
                     back: CardContent::plain("to run"),
                 }],
@@ -1422,6 +1466,7 @@ mod tests {
         face.audio_id = Some("not-a-uuid".to_string());
         let result = make_server(&server.uri())
             .generate_card(Parameters(GenerateCardParams {
+                quizzes: None,
                 catalog_id: None,
                 face,
                 back: CardContent::plain("b"),
@@ -1446,6 +1491,7 @@ mod tests {
 
         let result = make_server(&server.uri())
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id: card_id.to_string(),
                 face: None,
                 back: None,
@@ -1465,6 +1511,7 @@ mod tests {
 
         let result = make_server(&server.uri())
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id: "not-a-uuid".to_string(),
                 face: None,
                 back: None,
@@ -1501,6 +1548,7 @@ mod tests {
 
         let result = make_server(&server.uri())
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id: card_id.to_string(),
                 face: Some(crate::dto::CardContentPatch::text("x")),
                 back: None,
@@ -1542,6 +1590,7 @@ mod tests {
 
         let result = make_server(&server.uri())
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id: card_id.to_string(),
                 face: Some(crate::dto::CardContentPatch::text("x")),
                 back: None,
@@ -1616,10 +1665,12 @@ mod tests {
                 catalog_id: mock_id().to_string(),
                 cards: vec![
                     CardInputParams {
+                        quizzes: None,
                         face: CardContent::plain("cat"),
                         back: CardContent::plain("кіт"),
                     },
                     CardInputParams {
+                        quizzes: None,
                         face: CardContent::plain("dog"),
                         back: CardContent::plain("собака"),
                     },
@@ -1675,10 +1726,12 @@ mod tests {
                 catalog_id: mock_id().to_string(),
                 cards: vec![
                     CardInputParams {
+                        quizzes: None,
                         face: CardContent::plain("a\t"),
                         back: CardContent::plain("A"),
                     },
                     CardInputParams {
+                        quizzes: None,
                         face: CardContent::plain("b"),
                         back: CardContent::plain("B"),
                     },
@@ -1739,6 +1792,7 @@ mod tests {
 
         let result = make_server(&server.uri())
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id: card_id.to_string(),
                 face: Some(face),
                 back: None,
@@ -1891,6 +1945,7 @@ mod tests {
 
         make_server(&server.uri())
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id: card_id.to_string(),
                 face: Some(face),
                 back: None,
@@ -2297,6 +2352,7 @@ mod tests {
 
         let r = s
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id: mock_id().to_string(),
                 catalog_ids: vec![mock_id().to_string()],
                 face: None,
@@ -2320,6 +2376,7 @@ mod tests {
                 tags: None,
                 visibility: None,
                 cards: vec![CardInputParams {
+                    quizzes: None,
                     face: CardContent::plain("a"),
                     back: bad.clone(),
                 }],
@@ -2351,6 +2408,7 @@ mod tests {
 
     fn one_card() -> Vec<CardInputParams> {
         vec![CardInputParams {
+            quizzes: None,
             face: CardContent::plain("a"),
             back: CardContent::plain("b"),
         }]
@@ -2607,6 +2665,7 @@ mod tests {
             .await;
         let secret_cards = || {
             vec![CardInputParams {
+                quizzes: None,
                 face: CardContent::plain(SECRET),
                 back: CardContent::plain(SECRET),
             }]
@@ -2636,6 +2695,7 @@ mod tests {
             let results = [
                 tools
                     .generate_card(Parameters(GenerateCardParams {
+                        quizzes: None,
                         catalog_id: None,
                         face: CardContent::plain(SECRET),
                         back: CardContent::plain(SECRET),
@@ -2659,6 +2719,7 @@ mod tests {
                     .unwrap(),
                 tools
                     .update_card(Parameters(UpdateCardParams {
+                        quizzes: None,
                         card_id: card_id.to_string(),
                         face: Some(crate::dto::CardContentPatch::text(SECRET)),
                         back: None,
@@ -2734,6 +2795,7 @@ mod tests {
             back.map(|b| serde_json::from_value(b).unwrap());
         let result = make_server(&server.uri())
             .update_card(Parameters(UpdateCardParams {
+                quizzes: None,
                 card_id,
                 face: Some(face),
                 back,
@@ -2820,5 +2882,230 @@ mod tests {
         assert!(body["back"]["audioId"].is_null() && body["back"].get("audioId").is_some());
         assert!(body["face"].get("style").is_none());
         assert!(body["back"].get("text").is_none());
+    }
+
+    // ── Author quizzes (R2a) ──────────────────────────────────────────────────
+
+    fn typed_quiz() -> serde_json::Value {
+        json!({"type": "typed_answer", "prompt": "Мій брат написав листа.",
+               "answers": ["Mi hermano ha escrito una carta."]})
+    }
+
+    #[tokio::test]
+    async fn test_generate_card_forwards_quizzes() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/cards"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(card_dto_json()))
+            .mount(&server)
+            .await;
+        let params: GenerateCardParams = serde_json::from_value(json!({
+            "face": {"text": "a"}, "back": {"text": "b"}, "quizzes": [typed_quiz()]
+        }))
+        .unwrap();
+        make_server(&server.uri())
+            .generate_card(Parameters(params))
+            .await
+            .unwrap();
+        let body = card_request_body(&server).await;
+        assert_eq!(body["quizzes"], json!([typed_quiz()]));
+    }
+
+    #[tokio::test]
+    async fn test_generate_card_without_quizzes_sends_no_key() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/cards"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(card_dto_json()))
+            .mount(&server)
+            .await;
+        let params: GenerateCardParams =
+            serde_json::from_value(json!({"face": {"text": "a"}, "back": {"text": "b"}})).unwrap();
+        make_server(&server.uri())
+            .generate_card(Parameters(params))
+            .await
+            .unwrap();
+        assert!(card_request_body(&server).await.get("quizzes").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_generate_catalog_with_cards_and_generate_cards_forward_quizzes() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/catalogs/with-cards"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "catalog": catalog_dto_json(), "cardsCreated": 1
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/cards"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(card_dto_json()))
+            .mount(&server)
+            .await;
+        let cards = json!([{"face": {"text": "a"}, "back": {"text": "b"},
+                            "quizzes": [typed_quiz()]}]);
+        let p: GenerateCatalogWithCardsParams =
+            serde_json::from_value(json!({"name": "n", "cards": cards})).unwrap();
+        make_server(&server.uri())
+            .generate_catalog_with_cards(Parameters(p))
+            .await
+            .unwrap();
+        let p: GenerateCardsParams =
+            serde_json::from_value(json!({"catalog_id": mock_id().to_string(), "cards": cards}))
+                .unwrap();
+        make_server(&server.uri())
+            .generate_cards(Parameters(p))
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        for r in requests {
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            let card = if r.url.path() == "/cards" {
+                body
+            } else {
+                body["cards"][0].clone()
+            };
+            assert_eq!(card["quizzes"], json!([typed_quiz()]), "{}", r.url.path());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_generate_card_quiz_invalid_surfaces_field_path() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/cards"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "code": "QUIZ_INVALID",
+                "error": "quizzes[0].answers: at least 1 answer is required"
+            })))
+            .mount(&server)
+            .await;
+        let params: GenerateCardParams = serde_json::from_value(json!({
+            "face": {"text": "a"}, "back": {"text": "b"}, "quizzes": [typed_quiz()]
+        }))
+        .unwrap();
+        let r = make_server(&server.uri())
+            .generate_card(Parameters(params))
+            .await
+            .unwrap();
+        assert_eq!(r.is_error, Some(true), "{r:?}");
+        assert!(result_text(&r).contains("quizzes[0].answers"), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn test_update_card_quiz_invalid_surfaces_field_path() {
+        use crate::tools::cards::UpdateCardParams;
+        let server = MockServer::start().await;
+        let card_id = mock_id();
+        Mock::given(method("PATCH"))
+            .and(path(format!("/cards/{card_id}")))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "code": "QUIZ_INVALID",
+                "error": "quizzes[1].options: exactly one option must be correct"
+            })))
+            .mount(&server)
+            .await;
+        let p: UpdateCardParams = serde_json::from_value(json!({
+            "card_id": card_id.to_string(),
+            "catalog_ids": [mock_id().to_string()],
+            "order_number": 1,
+            "version": 1,
+            "quizzes": [typed_quiz()]
+        }))
+        .unwrap();
+        let r = make_server(&server.uri())
+            .update_card(Parameters(p))
+            .await
+            .unwrap();
+        assert_eq!(r.is_error, Some(true), "{r:?}");
+        assert!(result_text(&r).contains("quizzes[1].options"), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn test_quiz_precheck_rejects_bad_quiz_without_http() {
+        use crate::tools::cards::UpdateCardParams;
+        let server = MockServer::start().await;
+        let bad = json!({"type": "single_choice", "prompt": "p", "options": [
+            {"text": "a", "correct": true}, {"text": "b", "correct": true}]});
+
+        let params: GenerateCardParams = serde_json::from_value(json!({
+            "face": {"text": "a"}, "back": {"text": "b"}, "quizzes": [bad.clone()]
+        }))
+        .unwrap();
+        let r = make_server(&server.uri())
+            .generate_card(Parameters(params))
+            .await
+            .unwrap();
+        assert_eq!(r.is_error, Some(true), "{r:?}");
+        assert!(result_text(&r).contains("quizzes[0].options"), "{r:?}");
+
+        let p: UpdateCardParams = serde_json::from_value(json!({
+            "card_id": mock_id().to_string(),
+            "catalog_ids": [mock_id().to_string()],
+            "order_number": 1,
+            "version": 1,
+            "quizzes": [bad.clone()]
+        }))
+        .unwrap();
+        let r = make_server(&server.uri())
+            .update_card(Parameters(p))
+            .await
+            .unwrap();
+        assert_eq!(r.is_error, Some(true), "{r:?}");
+
+        let params: GenerateCardsParams = serde_json::from_value(json!({
+            "catalog_id": mock_id().to_string(),
+            "cards": [
+                {"face": {"text": "a"}, "back": {"text": "b"}},
+                {"face": {"text": "a"}, "back": {"text": "b"}, "quizzes": [bad]}
+            ]
+        }))
+        .unwrap();
+        let r = make_server(&server.uri())
+            .generate_cards(Parameters(params))
+            .await
+            .unwrap();
+        assert_eq!(r.is_error, Some(true), "{r:?}");
+        assert!(
+            result_text(&r).contains("cards[1] quizzes[0].options"),
+            "{r:?}"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_update_card_quizzes_absent_empty_and_list_on_the_wire() {
+        use crate::tools::cards::UpdateCardParams;
+        let server = MockServer::start().await;
+        let card_id = mock_id();
+        Mock::given(method("PATCH"))
+            .and(path(format!("/cards/{card_id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(card_dto_json()))
+            .mount(&server)
+            .await;
+        let cases = [None, Some(json!([])), Some(json!([typed_quiz()]))];
+        for input in &cases {
+            let mut p = json!({
+                "card_id": card_id.to_string(),
+                "catalog_ids": [mock_id().to_string()],
+                "order_number": 1,
+                "version": 1
+            });
+            if let Some(q) = input {
+                p["quizzes"] = q.clone();
+            }
+            let p: UpdateCardParams = serde_json::from_value(p).unwrap();
+            make_server(&server.uri())
+                .update_card(Parameters(p))
+                .await
+                .unwrap();
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), cases.len());
+        for (r, expected) in requests.iter().zip(&cases) {
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            assert_eq!(body.get("quizzes"), expected.as_ref(), "{body}");
+        }
     }
 }
