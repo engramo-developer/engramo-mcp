@@ -385,6 +385,11 @@ When to use each type (the four author-only ones ADD to the rotation, they repla
     carries the meaning, 1 to 3 gaps, a hint when several answers fit.
   - match: 3 to 5 related pairs (term - definition, word - translation, function - result).
   - typed_answer: a short recall with a few accepted spellings.
+  - order: exactly ONE valid order, because the learner is graded against `items` as written. Check
+    that no two items can swap and still be right (independent code lines, steps that can happen in
+    any order); if two can, make one depend on the other (use the value it produces), merge them or
+    drop one. The prompt states the criterion that decides the order (\"so it compiles and prints
+    `3`\", \"from first to last\"). Decoys must be wrong in every position.
 Language cards: single_choice, order and typed_answer cover the meaning; add a cloze (the sentence
 with the verb or key word blanked, the meaning of the blanked word as a short hint, at most 60 characters) or a match (word - translation)
 only when the card holds enough material.
