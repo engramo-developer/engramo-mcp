@@ -59,10 +59,10 @@ macro_rules! markup_hint {
     };
 }
 
-/// Tail of the card-creating tools' descriptions: optional author quizzes (R2a, three types).
+/// Tail of the card-creating tools' descriptions: optional author quizzes (seven types).
 macro_rules! quizzes_hint {
     () => {
-        " Optional `quizzes` (per card): author quizzes of type single_choice, order or typed_answer; each replaces the automatic quiz of its type. Read `engramo://card-schema` (\"Author quizzes\") for shapes, limits and how to write hard options."
+        " Optional `quizzes` (per card): author quizzes of type single_choice, multi_choice, true_false, typed_answer, cloze, order or match; single_choice, order and typed_answer replace the automatic quiz of their type, the other four are added to the card's rotation. Read `engramo://card-schema` (\"Author quizzes\") for shapes, limits and how to write hard options."
     };
 }
 
@@ -3027,7 +3027,7 @@ mod tests {
                 "face": {"text": "Q?"}, "back": {"text": "A."}, "orderNumber": 1,
                 "quizzes": [
                     {"id": quiz_id, "type": "typed_answer", "prompt": "p", "answers": ["a"]},
-                    {"type": "cloze", "prompt": "{{c1::x}}"}
+                    {"type": "image_occlusion", "prompt": "x"}
                 ]
             })))
             .mount(&mock_server)
@@ -8835,8 +8835,8 @@ mod tests {
             for t in crate::dto::QUIZ_TYPES {
                 assert!(schema.contains(t), "{name} schema lacks {t}");
             }
-            for t in ["multi_choice", "true_false", "cloze"] {
-                assert!(!schema.contains(t), "{name} schema advertises {t}");
+            for field in ["answer", "pairs"] {
+                assert!(schema.contains(field), "{name} schema lacks {field}");
             }
         }
         let description = |n: &str| {
@@ -8862,6 +8862,9 @@ mod tests {
             "generate_catalog_with_cards",
         ] {
             assert!(description(n).contains("quizzes"), "{n}");
+            for t in crate::dto::QUIZ_TYPES {
+                assert!(description(n).contains(t), "{n} description lacks {t}");
+            }
         }
         for n in ["get_card", "list_cards"] {
             assert!(description(n).contains("quizzes"), "{n}");

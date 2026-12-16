@@ -55,7 +55,7 @@ pub struct UpdateCardParams {
     #[schemars(description = "Back patch (optional). Same merge rules as `face`.")]
     pub back: Option<CardContentPatch>,
     #[schemars(
-        description = "Author quizzes (optional; types single_choice, order, typed_answer). \
+        description = "Author quizzes (optional; types single_choice, multi_choice, true_false, typed_answer, cloze, order, match). \
         REPLACES the card's whole list: omit the key to keep the stored quizzes, send [] to remove \
         them all, send a list to replace them. To ADD a quiz you must send the existing quizzes too \
         (read them with `get_card` and send each one back with its `id` to keep it), plus the new \

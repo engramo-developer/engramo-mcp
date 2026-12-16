@@ -814,16 +814,24 @@ impl CardContentPatch {
     }
 }
 
-// ── Author quizzes (SRS TDD §7.4, §8.7, §8.9; R2a) ───────────────────────────
+// ── Author quizzes (SRS TDD §7.4, §8.7, §8.9; R2a/R2b) ───────────────────────────
 
-/// Quiz types the API accepts in this release (R2a). The other four wire types
-/// (`multi_choice`, `true_false`, `cloze`, `match`) are rejected with 400 `QUIZ_INVALID`; they
-/// are neither documented nor modelled here until R2b.
-pub const QUIZ_TYPES: [&str; 3] = ["single_choice", "order", "typed_answer"];
+/// The seven quiz types the API accepts. `single_choice`, `order` and `typed_answer` replace the
+/// automatic quiz of their kind (SRS D44); `multi_choice`, `true_false`, `cloze` and `match` are
+/// author-only: they have no automatic twin, so they join the card's rotation instead.
+pub const QUIZ_TYPES: [&str; 7] = [
+    "single_choice",
+    "order",
+    "typed_answer",
+    "multi_choice",
+    "true_false",
+    "cloze",
+    "match",
+];
 /// Default per-card limits (the API's plan limits `max_quizzes_per_card` / `max_quiz_bytes_per_card`).
 pub const QUIZ_MAX_PER_CARD: usize = 10;
 pub const QUIZ_MAX_BYTES_PER_CARD: usize = 64 * 1024;
-/// Options of a `single_choice` (exactly one correct).
+/// Options of a `single_choice` (exactly one correct) or `multi_choice` (at least one).
 pub const QUIZ_OPTIONS_MIN: usize = 2;
 pub const QUIZ_OPTIONS_MAX: usize = 6;
 /// Accepted spellings of a `typed_answer`.
@@ -834,6 +842,16 @@ pub const QUIZ_TYPED_ANSWER_MAX_CHARS: usize = 200;
 pub const QUIZ_ORDER_ITEMS_MIN: usize = 2;
 pub const QUIZ_ORDER_ITEMS_MAX: usize = 12;
 pub const QUIZ_ORDER_DECOYS_MAX: usize = 4;
+/// Pairs of a `match`.
+pub const QUIZ_MATCH_PAIRS_MIN: usize = 2;
+pub const QUIZ_MATCH_PAIRS_MAX: usize = 6;
+/// Gaps of a `cloze` prompt, `{{cN::answer}}` or `{{cN::answer::hint}}`; N is 1 to 99.
+pub const QUIZ_CLOZE_GAPS_MIN: usize = 1;
+pub const QUIZ_CLOZE_GAPS_MAX: usize = 10;
+pub const QUIZ_CLOZE_NUMBER_MIN: u32 = 1;
+pub const QUIZ_CLOZE_NUMBER_MAX: u32 = 99;
+pub const QUIZ_CLOZE_ANSWER_MAX_CHARS: usize = 100;
+pub const QUIZ_CLOZE_HINT_MAX_CHARS: usize = 60;
 /// Text-field caps in bytes: prompt, explanation, one option; items, decoys and typed answers
 /// are one line of at most `QUIZ_LINE_MAX_BYTES`.
 pub const QUIZ_PROMPT_MAX_BYTES: usize = 8 * 1024;
@@ -841,26 +859,41 @@ pub const QUIZ_EXPLANATION_MAX_BYTES: usize = 4 * 1024;
 pub const QUIZ_OPTION_MAX_BYTES: usize = 2 * 1024;
 pub const QUIZ_LINE_MAX_BYTES: usize = 300;
 
-/// The type of an author quiz (R2a: three types only).
+/// The type of an author quiz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QuizType {
     SingleChoice,
     Order,
     TypedAnswer,
+    MultiChoice,
+    TrueFalse,
+    Cloze,
+    Match,
 }
 
-/// One option of a `single_choice` quiz.
+/// One option of a `single_choice` or `multi_choice` quiz.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct QuizOption {
     /// Markdown, no images.
     pub text: String,
-    /// Exactly one option of a `single_choice` is correct.
+    /// Exactly one option of a `single_choice` is correct; at least one of a `multi_choice`.
     pub correct: bool,
 }
 
-/// An author quiz of a card: the card's own question. It replaces the automatic quiz of the same
-/// type (SRS D44). Set only the fields of its `type`.
+/// One pair of a `match` quiz.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QuizPair {
+    /// One line of Markdown.
+    pub left: String,
+    /// One line of Markdown.
+    pub right: String,
+}
+
+/// An author quiz of a card: the card's own question. `single_choice`, `order` and
+/// `typed_answer` replace the automatic quiz of the same type (SRS D44); `multi_choice`,
+/// `true_false`, `cloze` and `match` are author-only and join the card's rotation. Set only the
+/// fields of its `type`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AuthorQuiz {
     /// Send back the id of an existing quiz to keep it; omit it for a new quiz (the server
@@ -869,7 +902,7 @@ pub struct AuthorQuiz {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pub id: Option<Uuid>,
-    /// `single_choice`, `order` or `typed_answer`.
+    /// `single_choice`, `multi_choice`, `true_false`, `typed_answer`, `cloze`, `order` or `match`.
     #[serde(rename = "type")]
     pub quiz_type: QuizType,
     /// Markdown version of every text field. Use 1 (the default).
@@ -880,12 +913,14 @@ pub struct AuthorQuiz {
         skip_serializing_if = "Option::is_none"
     )]
     pub format_version: Option<u16>,
-    /// The question, Markdown. Never empty.
+    /// The question, Markdown. Never empty. For `true_false` the statement; for `cloze` the text
+    /// with its gaps, `{{c1::answer}}` or `{{c1::answer::hint}}`.
     pub prompt: String,
     /// Shown after the answer, Markdown. Optional but recommended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explanation: Option<String>,
-    /// `single_choice` only: 2 to 6 options, exactly one with `correct: true`.
+    /// `single_choice` (exactly one `correct: true`) and `multi_choice` (at least one): 2 to 6
+    /// options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<QuizOption>>,
     /// `typed_answer` only: 1 to 5 accepted answers, one line each (at most 200 characters).
@@ -905,6 +940,12 @@ pub struct AuthorQuiz {
     /// `order` only: 0 to 4 extra wrong items, never equal to an item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoys: Option<Vec<String>>,
+    /// `true_false` only: whether the statement in `prompt` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<bool>,
+    /// `match` only: 2 to 6 pairs; lefts distinct, rights distinct; one line each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairs: Option<Vec<QuizPair>>,
 }
 
 /// Reads a card's quizzes leniently: a quiz of a type this build does not model (or that is
@@ -925,6 +966,22 @@ fn parse_quizzes_lenient(raw: Vec<serde_json::Value>) -> (Vec<AuthorQuiz>, usize
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+/// Counts the `{{cN::` gap openers of a `cloze` prompt (N is `QUIZ_CLOZE_NUMBER_MIN` to `QUIZ_CLOZE_NUMBER_MAX`). The API parses
+/// the whole gap grammar (answer and hint lengths, nesting); this only guards the gap count.
+fn count_cloze_gaps(prompt: &str) -> usize {
+    prompt
+        .match_indices("{{c")
+        .filter(|(i, _)| {
+            let rest = &prompt[i + 3..];
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            rest[digits..].starts_with("::")
+                && rest[..digits]
+                    .parse::<u32>()
+                    .is_ok_and(|n| (QUIZ_CLOZE_NUMBER_MIN..=QUIZ_CLOZE_NUMBER_MAX).contains(&n))
+        })
+        .count()
 }
 
 /// Cheap client-side guard for a card's author quizzes (the API stays authoritative): per-type
@@ -950,12 +1007,15 @@ pub fn check_quizzes(quizzes: &[AuthorQuiz]) -> Result<(), String> {
             ));
         }
         let is_single = q.quiz_type == QuizType::SingleChoice;
+        let is_multi = q.quiz_type == QuizType::MultiChoice;
         let is_typed = q.quiz_type == QuizType::TypedAnswer;
         let is_order = q.quiz_type == QuizType::Order;
-        if q.options.is_some() != is_single {
+        let is_tf = q.quiz_type == QuizType::TrueFalse;
+        let is_match = q.quiz_type == QuizType::Match;
+        if q.options.is_some() != (is_single || is_multi) {
             return Err(at(
                 "options",
-                "set only on, and required for, single_choice",
+                "set only on, and required for, single_choice and multi_choice",
             ));
         }
         if q.answers.is_some() != is_typed {
@@ -964,11 +1024,46 @@ pub fn check_quizzes(quizzes: &[AuthorQuiz]) -> Result<(), String> {
         if q.items.is_some() != is_order {
             return Err(at("items", "set only on, and required for, order"));
         }
+        if q.answer.is_some() != is_tf {
+            return Err(at("answer", "set only on, and required for, true_false"));
+        }
+        if q.pairs.is_some() != is_match {
+            return Err(at("pairs", "set only on, and required for, match"));
+        }
         if q.case_sensitive.is_some() && !is_typed {
             return Err(at("caseSensitive", "typed_answer only"));
         }
         if q.decoys.is_some() && !is_order {
             return Err(at("decoys", "order only"));
+        }
+        if q.quiz_type == QuizType::Cloze {
+            let gaps = count_cloze_gaps(&q.prompt);
+            if !(QUIZ_CLOZE_GAPS_MIN..=QUIZ_CLOZE_GAPS_MAX).contains(&gaps) {
+                return Err(at(
+                    "prompt",
+                    &format!(
+                        "{QUIZ_CLOZE_GAPS_MIN} to {QUIZ_CLOZE_GAPS_MAX} gaps like \
+                         {{{{c1::answer}}}} required (found {gaps})"
+                    ),
+                ));
+            }
+        }
+        if let Some(pairs) = &q.pairs {
+            if !(QUIZ_MATCH_PAIRS_MIN..=QUIZ_MATCH_PAIRS_MAX).contains(&pairs.len()) {
+                return Err(at(
+                    "pairs",
+                    &format!("{QUIZ_MATCH_PAIRS_MIN} to {QUIZ_MATCH_PAIRS_MAX} pairs required"),
+                ));
+            }
+            if pairs
+                .iter()
+                .any(|p| p.left.len() > QUIZ_LINE_MAX_BYTES || p.right.len() > QUIZ_LINE_MAX_BYTES)
+            {
+                return Err(at(
+                    "pairs",
+                    &format!("a side is over {QUIZ_LINE_MAX_BYTES} bytes"),
+                ));
+            }
         }
         if let Some(opts) = &q.options {
             if !(QUIZ_OPTIONS_MIN..=QUIZ_OPTIONS_MAX).contains(&opts.len()) {
@@ -977,8 +1072,12 @@ pub fn check_quizzes(quizzes: &[AuthorQuiz]) -> Result<(), String> {
                     &format!("{QUIZ_OPTIONS_MIN} to {QUIZ_OPTIONS_MAX} options required"),
                 ));
             }
-            if opts.iter().filter(|o| o.correct).count() != 1 {
+            let correct = opts.iter().filter(|o| o.correct).count();
+            if is_single && correct != 1 {
                 return Err(at("options", "exactly one option must be correct"));
+            }
+            if is_multi && correct == 0 {
+                return Err(at("options", "at least one option must be correct"));
             }
             if opts.iter().any(|o| o.text.len() > QUIZ_OPTION_MAX_BYTES) {
                 return Err(at(
@@ -1070,8 +1169,8 @@ pub struct CardDto {
     /// explicit `null` to `None` the same way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogs: Option<Vec<CardCatalogRef>>,
-    /// The card's author quizzes (R2a types only; others are skipped when reading). Empty and
-    /// omitted when the card has none.
+    /// The card's author quizzes (quizzes of an unknown type or malformed ones are skipped when
+    /// reading; see `quizzes_skipped`). Empty and omitted when the card has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quizzes: Vec<AuthorQuiz>,
     /// How many stored quizzes could not be read (unknown type or malformed) and are missing
@@ -1513,7 +1612,7 @@ mod tests {
             "quizzes": [
                 {"id": "00000000-0000-0000-0000-0000000000aa", "type": "typed_answer",
                  "prompt": "p", "answers": ["a"]},
-                {"type": "cloze", "prompt": "{{c1::x}}"}
+                {"type": "image_occlusion", "prompt": "x"}
             ]
         });
         let card: CardDto = serde_json::from_value(v).unwrap();
@@ -2740,7 +2839,7 @@ mod tests {
         assert_eq!(f, CatalogFilter::Public);
     }
 
-    // ── Author quizzes (R2a) ──────────────────────────────────────────────────
+    // ── Author quizzes (R2a/R2b) ──────────────────────────────────────────────────
 
     fn quiz_json(kind: &str) -> serde_json::Value {
         match kind {
@@ -2761,6 +2860,33 @@ mod tests {
                 "items": ["Mi", "hermano", "ha", "escrito"],
                 "decoys": ["escribido"]
             }),
+            "multi_choice" => serde_json::json!({
+                "type": "multi_choice",
+                "prompt": "Select all that apply.",
+                "options": [
+                    {"text": "a", "correct": true},
+                    {"text": "b", "correct": true},
+                    {"text": "c", "correct": false}
+                ]
+            }),
+            "true_false" => serde_json::json!({
+                "type": "true_false",
+                "prompt": "`main` waits for spawned threads.",
+                "answer": false,
+                "explanation": "It does not."
+            }),
+            "cloze" => serde_json::json!({
+                "type": "cloze",
+                "prompt": "Mi hermano {{c1::ha escrito::verbo}} un {{c2::correo}}."
+            }),
+            "match" => serde_json::json!({
+                "type": "match",
+                "prompt": "Match.",
+                "pairs": [
+                    {"left": "hermano", "right": "брат"},
+                    {"left": "hermana", "right": "сестра"}
+                ]
+            }),
             _ => serde_json::json!({
                 "type": "typed_answer",
                 "prompt": "Мій брат написав листа.",
@@ -2776,6 +2902,10 @@ mod tests {
             QuizType::SingleChoice,
             QuizType::Order,
             QuizType::TypedAnswer,
+            QuizType::MultiChoice,
+            QuizType::TrueFalse,
+            QuizType::Cloze,
+            QuizType::Match,
         ]
         .iter()
         .map(|t| {
@@ -2812,13 +2942,160 @@ mod tests {
     }
 
     #[test]
-    fn test_author_quiz_unsupported_type_is_rejected_on_write() {
-        for kind in ["multi_choice", "true_false", "cloze", "match", "bogus"] {
-            let r = serde_json::from_value::<AuthorQuiz>(
-                serde_json::json!({"type": kind, "prompt": "p"}),
-            );
-            assert!(r.is_err(), "{kind}");
+    fn test_author_quiz_unknown_type_is_rejected_on_write() {
+        let r = serde_json::from_value::<AuthorQuiz>(
+            serde_json::json!({"type": "bogus", "prompt": "p"}),
+        );
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn test_check_quizzes_new_types() {
+        let q =
+            |v: serde_json::Value| -> Vec<AuthorQuiz> { vec![serde_json::from_value(v).unwrap()] };
+        for kind in ["multi_choice", "true_false", "cloze", "match"] {
+            assert!(check_quizzes(&q(quiz_json(kind))).is_ok(), "{kind}");
         }
+        let none_correct = q(serde_json::json!({"type": "multi_choice", "prompt": "p",
+            "options": [{"text": "a", "correct": false}, {"text": "b", "correct": false}]}));
+        assert!(
+            check_quizzes(&none_correct)
+                .unwrap_err()
+                .contains("at least one")
+        );
+        let tf_no_answer = q(serde_json::json!({"type": "true_false", "prompt": "p"}));
+        assert!(check_quizzes(&tf_no_answer).unwrap_err().contains("answer"));
+        let stray_answer = q(serde_json::json!({"type": "order", "prompt": "p",
+            "items": ["a", "b"], "answer": true}));
+        assert!(check_quizzes(&stray_answer).is_err());
+        let one_pair = q(serde_json::json!({"type": "match", "prompt": "p",
+            "pairs": [{"left": "a", "right": "b"}]}));
+        assert!(check_quizzes(&one_pair).unwrap_err().contains("pairs"));
+        let no_pairs = q(serde_json::json!({"type": "match", "prompt": "p"}));
+        assert!(check_quizzes(&no_pairs).is_err());
+        let no_gaps = q(serde_json::json!({"type": "cloze", "prompt": "no gaps {{cat}} here"}));
+        assert!(check_quizzes(&no_gaps).unwrap_err().contains("gaps"));
+        let eleven = "{{c1::a}} ".repeat(11);
+        let too_many = q(serde_json::json!({"type": "cloze", "prompt": eleven}));
+        assert!(check_quizzes(&too_many).is_err());
+        let ten = "{{c1::a}} ".repeat(10);
+        assert!(check_quizzes(&q(serde_json::json!({"type": "cloze", "prompt": ten}))).is_ok());
+    }
+
+    #[test]
+    fn test_check_quizzes_multi_choice_options_presence_and_count() {
+        let q =
+            |v: serde_json::Value| -> Vec<AuthorQuiz> { vec![serde_json::from_value(v).unwrap()] };
+        let e = check_quizzes(&q(
+            serde_json::json!({"type": "multi_choice", "prompt": "p"}),
+        ))
+        .unwrap_err();
+        assert!(
+            e.contains("quizzes[0].options") && e.contains("multi_choice"),
+            "{e}"
+        );
+        let two =
+            serde_json::json!([{"text": "a", "correct": true}, {"text": "b", "correct": false}]);
+        let e = check_quizzes(&q(serde_json::json!({"type": "true_false", "prompt": "p",
+            "answer": true, "options": two})))
+        .unwrap_err();
+        assert!(e.contains("quizzes[0].options"), "{e}");
+        let e = check_quizzes(&q(
+            serde_json::json!({"type": "cloze", "prompt": "{{c1::x}}",
+            "options": two}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("quizzes[0].options"), "{e}");
+        let one = serde_json::json!([{"text": "a", "correct": true}]);
+        let e = check_quizzes(&q(
+            serde_json::json!({"type": "multi_choice", "prompt": "p", "options": one}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("options required"), "{e}");
+        let seven: Vec<_> = (0..=QUIZ_OPTIONS_MAX)
+            .map(|i| serde_json::json!({"text": i.to_string(), "correct": true}))
+            .collect();
+        assert!(
+            check_quizzes(&q(
+                serde_json::json!({"type": "multi_choice", "prompt": "p", "options": seven})
+            ))
+            .is_err()
+        );
+        let all =
+            serde_json::json!([{"text": "a", "correct": true}, {"text": "b", "correct": true}]);
+        assert!(
+            check_quizzes(&q(
+                serde_json::json!({"type": "multi_choice", "prompt": "p", "options": all})
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn test_check_quizzes_match_pairs_bounds_and_side_caps() {
+        let q =
+            |v: serde_json::Value| -> Vec<AuthorQuiz> { vec![serde_json::from_value(v).unwrap()] };
+        let pair = |l: &str, r: &str| serde_json::json!({"left": l, "right": r});
+        let e = check_quizzes(&q(
+            serde_json::json!({"type": "typed_answer", "prompt": "p",
+            "answers": ["a"], "pairs": [pair("a", "b"), pair("c", "d")]}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("quizzes[0].pairs"), "{e}");
+        let n = |k: usize| -> Vec<_> {
+            (0..k)
+                .map(|i| pair(&format!("l{i}"), &format!("r{i}")))
+                .collect()
+        };
+        assert!(
+            check_quizzes(&q(
+                serde_json::json!({"type": "match", "prompt": "p", "pairs": n(QUIZ_MATCH_PAIRS_MAX)})
+            ))
+            .is_ok()
+        );
+        let e = check_quizzes(&q(
+            serde_json::json!({"type": "match", "prompt": "p", "pairs": n(QUIZ_MATCH_PAIRS_MAX + 1)}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("pairs required"), "{e}");
+        let long = "x".repeat(QUIZ_LINE_MAX_BYTES + 1);
+        let at_cap = "x".repeat(QUIZ_LINE_MAX_BYTES);
+        for pairs in [
+            vec![pair(&long, "b"), pair("c", "d")],
+            vec![pair("a", &long), pair("c", "d")],
+        ] {
+            let e = check_quizzes(&q(
+                serde_json::json!({"type": "match", "prompt": "p", "pairs": pairs}),
+            ))
+            .unwrap_err();
+            assert!(e.contains("a side is over"), "{e}");
+        }
+        assert!(
+            check_quizzes(&q(serde_json::json!({"type": "match", "prompt": "p",
+                "pairs": [pair(&at_cap, &at_cap), pair("c", "d")]})))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn test_count_cloze_gaps_edge_cases() {
+        assert_eq!(count_cloze_gaps(""), 0);
+        assert_eq!(count_cloze_gaps("{{c"), 0);
+        assert_eq!(count_cloze_gaps("{{c::x}}"), 0);
+        assert_eq!(count_cloze_gaps("{{c1x}}"), 0);
+        assert_eq!(count_cloze_gaps("{{c1:x}}"), 0);
+        assert_eq!(count_cloze_gaps("{{c12::x}}"), 1);
+        assert_eq!(count_cloze_gaps("{{c0::x}}"), 0);
+        assert_eq!(count_cloze_gaps("{{c100::x}}"), 0);
+        assert_eq!(count_cloze_gaps("{{c1::a::hint}} {{c2::b}}"), 2);
+        assert_eq!(
+            count_cloze_gaps("Мій {{c1::брат}} 写 {{c2::信::підказка}}。"),
+            2
+        );
+        assert_eq!(
+            count_cloze_gaps("```rust\nthread::{{c1::spawn}}(f);\n```"),
+            1
+        );
     }
 
     #[test]
@@ -2870,14 +3147,29 @@ mod tests {
     }
 
     #[test]
+    fn test_card_dto_reads_the_four_author_only_types() {
+        let card: CardDto = serde_json::from_value(serde_json::json!({
+            "id": Uuid::nil(), "version": 1,
+            "face": {"text": "f"}, "back": {"text": "b"},
+            "quizzes": [
+                quiz_json("multi_choice"), quiz_json("true_false"),
+                quiz_json("cloze"), quiz_json("match")
+            ]
+        }))
+        .unwrap();
+        assert_eq!(card.quizzes.len(), 4);
+        assert_eq!(card.quizzes_skipped, 0);
+        assert_eq!(card.quizzes[1].answer, Some(false));
+    }
+
+    #[test]
     fn test_card_dto_reads_quizzes_and_skips_unknown_types() {
         let card: CardDto = serde_json::from_value(serde_json::json!({
             "id": Uuid::nil(), "version": 1,
             "face": {"text": "f"}, "back": {"text": "b"},
             "quizzes": [
                 quiz_json("single_choice"),
-                {"id": Uuid::nil(), "type": "multi_choice", "prompt": "p", "options": []},
-                {"type": "cloze", "prompt": "{{c1::x}}"},
+                {"id": Uuid::nil(), "type": "image_occlusion", "prompt": "p"},
                 {"type": "single_choice"},
                 quiz_json("typed_answer")
             ]
