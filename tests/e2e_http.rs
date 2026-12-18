@@ -558,14 +558,11 @@ async fn sigterm_exits_cleanly_when_idle() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn sigterm_exits_cleanly_with_an_open_session() {
+async fn sigterm_exits_promptly_with_an_idle_session() {
     let api = MockServer::start().await;
     mock_me(&api, 200).await;
     let mut mcp = McpServer::start(&api).await;
 
-    // Open the standalone SSE stream ourselves so it is known to be open: it never ends
-    // on its own, so shutdown has to end it after the grace period rather than wait for
-    // the platform's SIGKILL.
     let resp = mcp.post(Some("engramo_alice"), None, INITIALIZE).await;
     let sid = resp.headers()["mcp-session-id"]
         .to_str()
@@ -578,6 +575,7 @@ async fn sigterm_exits_cleanly_with_an_open_session() {
             .status(),
         202
     );
+    // The standalone SSE stream is refused, so an open session holds no connection.
     let stream = loopback_client()
         .get(&mcp.base)
         .bearer_auth("engramo_alice")
@@ -586,20 +584,15 @@ async fn sigterm_exits_cleanly_with_an_open_session() {
         .send()
         .await
         .unwrap();
-    assert_eq!(stream.status(), 200); // headers received => the stream is open server-side
+    assert_eq!(stream.status(), 405);
+    drop(stream);
 
     let started = tokio::time::Instant::now();
     let status = mcp.terminate(Duration::from_secs(9)).await;
     assert!(status.success(), "exit status after SIGTERM: {status}");
+    // Under SHUTDOWN_GRACE (5 s): nothing was left open for the grace period to wait on.
     let elapsed = started.elapsed();
-    // >= SHUTDOWN_GRACE: the open stream held shutdown. Well under SHUTDOWN_GRACE +
-    // SHUTDOWN_FORCE_AFTER (8 s): the SSE-stream cancel ended it, not the hard deadline,
-    // which also exits 0 and would otherwise hide a broken `sse_shutdown` wiring.
-    assert!(
-        (Duration::from_secs(4)..Duration::from_secs(7)).contains(&elapsed),
-        "{elapsed:?}"
-    );
-    drop(stream);
+    assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
 }
 
 #[cfg(unix)]
