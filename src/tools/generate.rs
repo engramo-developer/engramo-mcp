@@ -75,7 +75,7 @@ pub struct GenerateCardParams {
     /// Optional author quizzes of this card (types `single_choice`, `multi_choice`, `true_false`,
     /// `typed_answer`, `cloze`, `order`, `match`). `single_choice`, `order` and `typed_answer`
     /// replace the automatic quiz of the same type; the other four are added to the rotation. Read the "Author quizzes"
-    /// section of `engramo://card-schema` first (shapes, limits, how to write hard options).
+    /// section of `engramo://card-schema` first (shapes, limits, rubric, how the learner sees a quiz; `decoys` on order and cloze, `audio` face|back).
     pub quizzes: Option<Vec<AuthorQuiz>>,
 }
 
@@ -94,7 +94,7 @@ pub struct CardInputParams {
     /// Optional author quizzes of this card (types `single_choice`, `multi_choice`, `true_false`,
     /// `typed_answer`, `cloze`, `order`, `match`). `single_choice`, `order` and `typed_answer`
     /// replace the automatic quiz of the same type; the other four are added to the rotation. Read the "Author quizzes"
-    /// section of `engramo://card-schema` first (shapes, limits, how to write hard options).
+    /// section of `engramo://card-schema` first (shapes, limits, rubric, how the learner sees a quiz; `decoys` on order and cloze, `audio` face|back).
     pub quizzes: Option<Vec<AuthorQuiz>>,
 }
 
@@ -285,6 +285,7 @@ mod tests {
             visual_type: None,
             youtube: None,
             youtube_status: None,
+            tts: None,
         };
 
         make_server(&server.uri())

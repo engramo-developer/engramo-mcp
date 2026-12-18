@@ -55,6 +55,7 @@ src/
 │   ├── ai.rs        — feature-flagged paid-AI tools (TTS, translate, dictionary, AI-agent chat,
 │   │                   translate_batch_import) — own `#[tool_router(router = paid_ai_tools_router)]`
 │   │                   impl block on `EngramoMcpServer`, only registered when ENGRAMO_ENABLE_PAID_AI is on
+│   ├── quizzes.rs   — `preview_quizzes` + `check_quizzes` (read-only; own `quiz_tools_router`) and the `quizTells` helpers the write tools use (see `quiz_preview/`)
 │   ├── youtube.rs   — `parse_youtube_captions` (pure/offline) + `generate_youtube_catalog` (thin wrapper that
 │   │                   builds a `generate_catalog_with_cards` request of clip cards), both always on in stdio + http: params,
 │   │                   own `#[tool_router(router = youtube_tools_router)]` impl block; never fetches YouTube
@@ -74,7 +75,7 @@ src/
 ├── resources/
 │   └── mod.rs       — MCP Resources: engramo://catalogs, due, stats, learning-paths, subscription, card-schema, catalog-filters
 └── prompts/
-    └── mod.rs       — MCP Prompts: review_session, create_flashcard, create_language_deck, create_youtube_deck, explain_card, study_plan, add_quizzes
+    └── mod.rs       — MCP Prompts: review_session, create_flashcard, create_language_deck, create_youtube_deck, explain_card, study_plan, add_quizzes, review_quizzes
 ```
 
 ---

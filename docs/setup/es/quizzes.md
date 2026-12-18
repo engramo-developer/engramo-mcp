@@ -152,4 +152,18 @@ conjuntos antes de guardar.
 
 Tools: `list_cards` → `update_card`.
 
+## Revisa y mejora tus cuestionarios
+
+Los cuestionarios que escribiste antes (o que te escribió una IA) no siempre son buenos. Pide al asistente que los mire como los vería un estudiante: muestra cada cuestionario con las respuestas correctas marcadas, señala los débiles y, solo cuando dices que sí, los reescribe o los borra. Nada cambia sin tu aprobación.
+
+```text
+Revisa los cuestionarios de mi mazo "Verbos en inglés" y dime cuáles no sirven.
+```
+
+```text
+Enséñame los cuestionarios de esta tarjeta.
+```
+
+Tools: `preview_quizzes`, `check_quizzes` → `update_card`. El prompt `review_quizzes` hace toda la revisión.
+
 [Volver a las guías de configuración](README.md)
