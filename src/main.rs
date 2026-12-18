@@ -245,9 +245,9 @@ async fn run_http() -> Result<(), Box<dyn std::error::Error>> {
             shutdown_signal().await;
             tracing::info!("Shutdown signal received; draining in-flight requests");
             draining.cancel();
-            // Open SSE streams never end on their own, so axum's graceful shutdown would
-            // wait for them until the platform SIGKILLs us. Give in-flight tool calls the
-            // grace period, then end every open SSE stream. This does NOT close rmcp
+            // A tool call's SSE response can outlast the platform's SIGKILL window (the
+            // standalone GET stream is refused by `reject_standalone_sse_get`). Give in-flight
+            // tool calls the grace period, then end every open SSE stream. This does NOT close rmcp
             // sessions (stateful sessions run without this token); it is only safe because
             // the listener is already closed. Never reuse it as a session kill switch.
             tokio::time::sleep(SHUTDOWN_GRACE).await;
@@ -324,6 +324,27 @@ fn session_manager() -> LocalSessionManager {
     manager
 }
 
+/// Answers `GET` on the MCP endpoint with 405, so no client opens the standalone SSE stream.
+///
+/// The server never sends server-initiated messages, so the stream would carry nothing, but
+/// clients that open it (Codex, Gemini) hold it until Cloud Run's request timeout and reopen
+/// it at once, keeping an instance billed around the clock. The Streamable HTTP spec lets a
+/// server that offers no such stream return 405; clients then use POST responses only.
+async fn reject_standalone_sse_get(
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if req.method() == axum::http::Method::GET {
+        return (
+            axum::http::StatusCode::METHOD_NOT_ALLOWED,
+            [(axum::http::header::ALLOW, "POST, DELETE")],
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
 /// Builds the `http` mode axum `Router`: the auth-guarded MCP endpoint at `/` (bearer-auth
 /// middleware + `MAX_BODY_BYTES` request body limit + rmcp's `StreamableHttpService`), plus
 /// the unauthenticated `/version` and `/.well-known/oauth-protected-resource` routes. Kept
@@ -390,9 +411,9 @@ fn build_app(
             // rmcp's default prepends an SSE priming event (`id: 0`, `retry: 3000`,
             // empty `data:`) to every stream. Strict SSE parsers (Gemini) reject the
             // `retry:` line and drop the connection, and without an event store the
-            // event enables no resumption anyway. This covers the `initialize` response
-            // and the standalone GET stream; post-initialize request streams are primed
-            // by the session layer, disabled in `session_manager()`.
+            // event enables no resumption anyway. This covers the `initialize` response;
+            // post-initialize request streams are primed by the session layer, disabled in
+            // `session_manager()`.
             .with_sse_retry(None)
             .with_cancellation_token(sse_shutdown),
     );
@@ -410,6 +431,9 @@ fn build_app(
     .with_session_manager(session_manager);
     let mcp_router = axum::Router::new()
         .fallback_service(service)
+        // Innermost, so an unauthenticated GET still gets the 401 + `WWW-Authenticate`
+        // challenge that starts OAuth discovery.
+        .layer(middleware::from_fn(reject_standalone_sse_get))
         .layer(tower_http::limit::RequestBodyLimitLayer::new(
             MAX_BODY_BYTES,
         ))
@@ -671,8 +695,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_http_app_standalone_get_stream_has_no_priming_event() {
-        use http_body_util::BodyExt;
+    async fn test_http_app_rejects_standalone_get_stream_with_405() {
         let api = mock_me().await;
         let cfg = McpConfig::new(api.uri(), None, false)
             .unwrap()
@@ -687,66 +710,43 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers()["content-type"], "text/event-stream");
-        let mut body = resp.into_body();
-        // The stream stays open: read only the first frame, if any.
-        match tokio::time::timeout(std::time::Duration::from_millis(500), body.frame()).await {
-            Err(_) => {} // no frame emitted, so no priming event
-            Ok(Some(Ok(f))) => {
-                if let Ok(d) = f.into_data() {
-                    let t = String::from_utf8_lossy(&d);
-                    assert!(
-                        !t.lines()
-                            .any(|l| l.starts_with("retry:") || l.starts_with("id:")),
-                        "{t}"
-                    );
-                }
-            }
-            Ok(other) => panic!("unexpected {other:?}"),
-        }
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(resp.headers()["allow"], "POST, DELETE");
     }
 
     #[tokio::test]
-    async fn test_cancelling_sse_shutdown_token_ends_open_streams() {
-        use http_body_util::BodyExt;
+    async fn test_http_app_unauthenticated_get_still_gets_the_401_challenge() {
+        // The 405 sits inside the bearer middleware: OAuth discovery must still start.
         let api = mock_me().await;
         let cfg = McpConfig::new(api.uri(), None, false)
             .unwrap()
             .with_public_url("http://localhost:8080");
-        let sse_shutdown = CancellationToken::new();
-        let app = build_app(
-            &cfg,
-            "http://localhost:8080",
-            EngramoClient::build_http_client(),
-            sse_shutdown.clone(),
-        )
-        .unwrap();
-        let sid = open_session(&app).await;
-        let resp = app
-            .oneshot(
-                Request::get("/")
-                    .header("authorization", "Bearer engramo_t")
-                    .header("mcp-session-id", sid)
-                    .header("accept", "text/event-stream")
-                    .header("host", "localhost")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
+        let req = Request::get("/")
+            .header("accept", "text/event-stream")
+            .header("host", "localhost")
+            .body(Body::empty())
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let mut body = resp.into_body();
+        let resp = test_app(&cfg).oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(resp.headers().contains_key("www-authenticate"));
+    }
 
-        sse_shutdown.cancel();
-        let ended = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while let Some(Ok(_)) = body.frame().await {}
-        })
-        .await;
-        assert!(
-            ended.is_ok(),
-            "standalone SSE stream stayed open after the sse_shutdown token was cancelled"
-        );
+    #[tokio::test]
+    async fn test_http_app_delete_still_closes_the_session() {
+        let api = mock_me().await;
+        let cfg = McpConfig::new(api.uri(), None, false)
+            .unwrap()
+            .with_public_url("http://localhost:8080");
+        let app = test_app(&cfg);
+        let sid = open_session(&app).await;
+        let req = Request::delete("/")
+            .header("authorization", "Bearer engramo_t")
+            .header("mcp-session-id", sid)
+            .header("host", "localhost")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert!(resp.status().is_success(), "{}", resp.status());
     }
 
     #[tokio::test]

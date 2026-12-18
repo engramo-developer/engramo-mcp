@@ -491,6 +491,8 @@ This serves MCP over Streamable HTTP at `POST /` (root). Unlike `stdio` mode, th
 deployment safely serves many users at once (each session's calls to the EngrAmo API use only that session's
 token). Requests without a well-formed, non-empty bearer token are rejected with `401` before a session is
 created, and once a session exists every later request on it must carry the same token that opened it.
+The server sends no server-initiated messages, so an authenticated `GET /` (the standalone SSE stream) gets
+`405 Method Not Allowed`; clients get every response on their `POST`.
 
 `http` mode also serves an unauthenticated `GET /version` that returns `{"name","version"}` (this
 binary's build version, read from `Cargo.toml` at compile time) — handy for deployment health and
