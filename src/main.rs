@@ -695,6 +695,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_cancelling_sse_shutdown_token_ends_in_flight_tool_call_stream() {
+        use http_body_util::BodyExt;
+        let api = mock_me().await;
+        // Upstream that never answers in time, so the tools/call SSE response stays open.
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/catalogs"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data": [], "nextCursor": null}))
+                    .set_delay(std::time::Duration::from_secs(30)),
+            )
+            .mount(&api)
+            .await;
+        let cfg = McpConfig::new(api.uri(), None, false)
+            .unwrap()
+            .with_public_url("http://localhost:8080");
+        let sse_shutdown = CancellationToken::new();
+        let app = build_app(
+            &cfg,
+            "http://localhost:8080",
+            EngramoClient::build_http_client(),
+            sse_shutdown.clone(),
+        )
+        .unwrap();
+        let sid = open_session(&app).await;
+        let req = Request::post("/")
+            .header("authorization", "Bearer engramo_t")
+            .header("mcp-session-id", sid)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("host", "localhost")
+            .body(Body::from(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_catalogs","arguments":{}}}"#,
+            ))
+            .unwrap();
+        // Headers arrive before the tool finishes (stateful POST answers with an SSE stream).
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(5), app.oneshot(req))
+            .await
+            .expect("tools/call response headers did not arrive")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut body = resp.into_body();
+        // Prove the stream is still open (the tool call is blocked upstream) before cancelling.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), body.frame())
+                .await
+                .is_err(),
+            "tool-call stream ended before sse_shutdown was cancelled; the test would pass vacuously"
+        );
+        sse_shutdown.cancel();
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while let Some(Ok(_)) = body.frame().await {}
+        })
+        .await;
+        assert!(
+            ended.is_ok(),
+            "in-flight tool-call SSE stream stayed open after sse_shutdown was cancelled"
+        );
+    }
+
+    #[tokio::test]
     async fn test_http_app_rejects_standalone_get_stream_with_405() {
         let api = mock_me().await;
         let cfg = McpConfig::new(api.uri(), None, false)

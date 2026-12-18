@@ -558,7 +558,7 @@ async fn sigterm_exits_cleanly_when_idle() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn sigterm_exits_cleanly_with_an_open_session() {
+async fn sigterm_exits_promptly_with_an_idle_session() {
     let api = MockServer::start().await;
     mock_me(&api, 200).await;
     let mut mcp = McpServer::start(&api).await;
