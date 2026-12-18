@@ -1997,8 +1997,9 @@ fn sanitize_styles(content: &mut crate::dto::CardContent) {
 }
 
 fn normalize_card_content(content: &mut crate::dto::CardContent) {
-    // `youtubeStatus` is response-only: never forward a client-supplied value on a write.
+    // `youtubeStatus` and `tts` are response-only: never forward a client-supplied value on a write.
     content.youtube_status = None;
+    content.tts = None;
     // Save sanitized original text as a validation anchor. An empty anchor means the LLM
     // omitted `text`, so skip validation and derive from spans (backward-compatible path).
     let anchor = sanitize_text(&content.text).trim().to_owned();
@@ -3518,6 +3519,14 @@ mod tests {
         normalize_card_content(&mut c);
         assert!(c.youtube_status.is_none());
         assert!(c.youtube.is_some());
+    }
+
+    #[test]
+    fn test_normalize_card_content_clears_tts() {
+        let mut c = CardContent::plain("hola");
+        c.tts = Some(serde_json::json!({"voice": "x"}));
+        normalize_card_content(&mut c);
+        assert!(c.tts.is_none());
     }
 
     #[tokio::test]

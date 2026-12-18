@@ -88,14 +88,12 @@ pub fn render_quiz(i: usize, n: usize, q: &AuthorQuiz, ctx: &CardCtx) -> String 
             }
         }
         QuizType::TrueFalse => {
-            l.push(format!(
-                "Answer: {}",
-                if q.answer == Some(true) {
-                    "True"
-                } else {
-                    "False"
-                }
-            ));
+            let a = match q.answer {
+                Some(true) => "True",
+                Some(false) => "False",
+                None => "— (missing)",
+            };
+            l.push(format!("Answer: {a}"));
         }
         QuizType::TypedAnswer => {
             for a in q.answers.as_deref().unwrap_or_default() {

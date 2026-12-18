@@ -1,7 +1,7 @@
 //! Mechanical "tells": cheap deterministic heuristics, never blocking.
 
 use super::{CardCtx, cloze_tiles, contains_word, fold, parse_gaps, strip_gaps};
-use crate::dto::{AuthorQuiz, QuizAudio, QuizType};
+use crate::dto::{AuthorQuiz, QUIZ_RENDER_MAX, QuizAudio, QuizType};
 use std::collections::HashSet;
 
 /// One flagged problem. `quiz` is the 0-based index of the quiz, `None` for a card-level tell.
@@ -354,6 +354,8 @@ fn t10(i: usize, q: &AuthorQuiz, out: &mut Vec<Tell>) {
 
 /// Runs every mechanical check over a card's quizzes.
 pub fn tells(ctx: &CardCtx, quizzes: &[AuthorQuiz]) -> Vec<Tell> {
+    // Bounded work (T4 is quadratic): work is capped at `QUIZ_RENDER_MAX` quizzes per card.
+    let quizzes = &quizzes[..quizzes.len().min(QUIZ_RENDER_MAX)];
     let mut out = Vec::new();
     for (i, q) in quizzes.iter().enumerate() {
         t1(i, q, &mut out);

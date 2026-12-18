@@ -837,6 +837,8 @@ pub const QUIZ_TYPES: [&str; 7] = [
 ];
 /// Default per-card limits (the API's plan limits `max_quizzes_per_card` / `max_quiz_bytes_per_card`).
 pub const QUIZ_MAX_PER_CARD: usize = 10;
+/// Safety bound on quizzes rendered/analysed per card (DoS guard), well above any plan limit.
+pub const QUIZ_RENDER_MAX: usize = 50;
 pub const QUIZ_MAX_BYTES_PER_CARD: usize = 64 * 1024;
 /// Options of a `single_choice` (exactly one correct) or `multi_choice` (at least one).
 pub const QUIZ_OPTIONS_MIN: usize = 2;
@@ -1022,25 +1024,59 @@ fn count_cloze_gaps(prompt: &str) -> usize {
         .count()
 }
 
-/// The answers of the `{{cN::answer}}` / `{{cN::answer::hint}}` gaps of a `cloze` prompt.
-fn cloze_gap_answers(prompt: &str) -> Vec<String> {
+/// One `{{cN::answer}}` / `{{cN::answer::hint}}` gap of a `cloze` prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Gap {
+    pub start: usize,
+    pub end: usize,
+    pub answer: String,
+    pub hint: Option<String>,
+}
+
+/// Parses the gaps of a `cloze` prompt; an unclosed gap ends the scan. The single parser of the
+/// gap grammar, shared by `check_quizzes` and the `quiz_preview` tells and renderer.
+pub(crate) fn parse_cloze_gaps(prompt: &str) -> Vec<Gap> {
     let mut out = Vec::new();
-    for (i, _) in prompt.match_indices("{{c") {
-        let rest = &prompt[i + 3..];
+    let mut from = 0;
+    while let Some(rel) = prompt[from..].find("{{c") {
+        let start = from + rel;
+        let rest = &prompt[start + 3..];
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let Some(body) = rest[digits..].strip_prefix("::") else {
+        let n_ok = rest[..digits]
+            .parse::<u32>()
+            .is_ok_and(|n| (QUIZ_CLOZE_NUMBER_MIN..=QUIZ_CLOZE_NUMBER_MAX).contains(&n));
+        let Some(body) = rest[digits..].strip_prefix("::").filter(|_| n_ok) else {
+            from = start + 3;
             continue;
         };
-        let body = body.split("}}").next().unwrap_or(body);
-        out.push(
-            body.split("::")
-                .next()
-                .unwrap_or(body)
-                .trim()
-                .to_lowercase(),
-        );
+        let Some(close) = body.find("}}") else {
+            break;
+        };
+        let inner = &body[..close];
+        let mut parts = inner.splitn(2, "::");
+        let answer = parts.next().unwrap_or("").trim().to_string();
+        let hint = parts
+            .next()
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty());
+        let end = start + 3 + digits + 2 + close + 2;
+        out.push(Gap {
+            start,
+            end,
+            answer,
+            hint,
+        });
+        from = end;
     }
     out
+}
+
+/// The lowercased answers of the gaps of a `cloze` prompt.
+fn cloze_gap_answers(prompt: &str) -> Vec<String> {
+    parse_cloze_gaps(prompt)
+        .into_iter()
+        .map(|g| g.answer.to_lowercase())
+        .collect()
 }
 
 /// Cheap client-side guard for a card's author quizzes (the API stays authoritative): per-type

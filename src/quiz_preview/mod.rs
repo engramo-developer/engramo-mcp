@@ -8,7 +8,7 @@ mod tells;
 pub use render::render_quiz;
 pub use tells::{Tell, tells};
 
-use crate::dto::{AuthorQuiz, CardDto, QuizType};
+use crate::dto::{AuthorQuiz, CardDto, QUIZ_RENDER_MAX, QuizType};
 
 /// Plain text of both sides of a card, plus what the quiz needs to know about its audio.
 /// `*_has_audio` means the side is PLAYABLE: it has an `audioId` or a `tts` setting.
@@ -18,18 +18,16 @@ pub struct CardCtx {
     pub back: String,
     pub face_has_audio: bool,
     pub back_has_audio: bool,
-    pub back_language: Option<String>,
 }
 
 impl CardCtx {
     /// Builds the context from a card DTO (`text` of each side, whether it has an `audioId`).
-    pub fn from_card(card: &CardDto, back_language: Option<String>) -> Self {
+    pub fn from_card(card: &CardDto) -> Self {
         Self {
             face: card.face.text.clone(),
             back: card.back.text.clone(),
             face_has_audio: card.face.audio_id.is_some() || card.face.tts.is_some(),
             back_has_audio: card.back.audio_id.is_some() || card.back.tts.is_some(),
-            back_language,
         }
     }
 }
@@ -82,47 +80,7 @@ pub(crate) fn contains_word(hay: &str, needle: &str) -> bool {
     })
 }
 
-/// One `{{cN::answer}}` / `{{cN::answer::hint}}` gap of a cloze prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Gap {
-    pub start: usize,
-    pub end: usize,
-    pub answer: String,
-    pub hint: Option<String>,
-}
-
-pub(crate) fn parse_gaps(prompt: &str) -> Vec<Gap> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(rel) = prompt[from..].find("{{c") {
-        let start = from + rel;
-        let rest = &prompt[start + 3..];
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let Some(body) = rest[digits..].strip_prefix("::") else {
-            from = start + 3;
-            continue;
-        };
-        let Some(close) = body.find("}}") else {
-            break;
-        };
-        let inner = &body[..close];
-        let mut parts = inner.splitn(2, "::");
-        let answer = parts.next().unwrap_or("").trim().to_string();
-        let hint = parts
-            .next()
-            .map(|h| h.trim().to_string())
-            .filter(|h| !h.is_empty());
-        let end = start + 3 + digits + 2 + close + 2;
-        out.push(Gap {
-            start,
-            end,
-            answer,
-            hint,
-        });
-        from = end;
-    }
-    out
-}
+pub(crate) use crate::dto::parse_cloze_gaps as parse_gaps;
 
 /// The prompt with every gap removed (replaced by a space).
 pub(crate) fn strip_gaps(prompt: &str) -> String {
@@ -166,6 +124,13 @@ fn automatic_still_shown(quizzes: &[AuthorQuiz]) -> Vec<&'static str> {
 /// Compact text for an LLM: the card, the automatic quizzes it still gets, each author quiz as
 /// the learner sees it, the tells and the rubric reminder.
 pub fn render_card(ctx: &CardCtx, quizzes: &[AuthorQuiz]) -> String {
+    render_card_with_tells(ctx, quizzes, &tells(ctx, quizzes))
+}
+
+/// `render_card` with the tells already computed by the caller (`tells(ctx, quizzes)`).
+pub fn render_card_with_tells(ctx: &CardCtx, quizzes: &[AuthorQuiz], ts: &[Tell]) -> String {
+    let hidden = quizzes.len().saturating_sub(QUIZ_RENDER_MAX);
+    let quizzes = &quizzes[..quizzes.len().min(QUIZ_RENDER_MAX)];
     let mut out = String::new();
     out.push_str(&format!(
         "Card: face \"{}\" · back \"{}\"\n",
@@ -188,13 +153,12 @@ pub fn render_card(ctx: &CardCtx, quizzes: &[AuthorQuiz]) -> String {
         out.push_str(&render_quiz(i + 1, n, q, ctx));
         out.push('\n');
     }
-    let ts = tells(ctx, quizzes);
     out.push('\n');
     if ts.is_empty() {
         out.push_str("Tells: none\n");
     } else {
         out.push_str("Tells:\n");
-        for t in &ts {
+        for t in ts {
             match t.quiz {
                 Some(i) => out.push_str(&format!("- {} quiz {}: {}\n", t.code, i + 1, t.message)),
                 None => out.push_str(&format!("- {} card: {}\n", t.code, t.message)),
@@ -202,6 +166,11 @@ pub fn render_card(ctx: &CardCtx, quizzes: &[AuthorQuiz]) -> String {
         }
     }
     out.push_str(RUBRIC_LINE);
+    if hidden > 0 {
+        out.push_str(&format!(
+            "\nNote: {hidden} more quizzes not shown; do not send `quizzes` back in update_card for this card.\n"
+        ));
+    }
     out
 }
 
@@ -221,7 +190,6 @@ mod tests {
             back: "Interrupting the customer".into(),
             face_has_audio: true,
             back_has_audio: false,
-            back_language: Some("en".into()),
         }
     }
 
@@ -508,7 +476,7 @@ mod tests {
             "back":{"text":"b"}
         }))
         .unwrap();
-        let c = CardCtx::from_card(&card, None);
+        let c = CardCtx::from_card(&card);
         assert!(c.face_has_audio && !c.back_has_audio);
     }
 
@@ -614,5 +582,104 @@ mod tests {
         let empty = render_card(&ctx(), &[]);
         assert!(empty.contains("pick the meaning, build the phrase, translate and type"));
         assert!(codes(&tells(&ctx(), &[])).is_empty());
+    }
+
+    #[test]
+    fn parse_gaps_skips_malformed_and_unclosed() {
+        assert!(parse_gaps("a {{cx::b}} c").is_empty());
+        assert!(parse_gaps("a {{c1:b}} c").is_empty());
+        assert!(parse_gaps("a {{c1::open").is_empty());
+        let g = parse_gaps("{{c::x}} then {{c2::ok::h}} and {{c3::unclosed");
+        assert_eq!(g.len(), 1);
+        assert_eq!(
+            (g[0].answer.as_str(), g[0].hint.as_deref()),
+            ("ok", Some("h"))
+        );
+        assert!(parse_gaps("{{c0::x}} {{c100::y}}").is_empty());
+        assert_eq!(strip_gaps("a {{c1::open"), "a {{c1::open");
+        assert_eq!(parse_gaps("ü {{c1::é}}")[0].answer, "é");
+    }
+
+    #[test]
+    fn t3_tiles_items_and_match_sides() {
+        let cl = q(
+            json!({"type":"cloze","prompt":"A {{c1::loses}} b","decoys":["Loses.","wins","adds"]}),
+        );
+        assert!(
+            tells(&ctx(), &[cl])
+                .iter()
+                .any(|t| t.code == "T3" && t.message.contains("word-bank tiles"))
+        );
+        let o = q(json!({"type":"order","prompt":"P","items":["a b","A  b"]}));
+        assert!(
+            tells(&ctx(), &[o])
+                .iter()
+                .any(|t| t.code == "T3" && t.message.contains("items"))
+        );
+        let m = q(
+            json!({"type":"match","prompt":"P","pairs":[{"left":"x","right":"1"},{"left":"y","right":"1"}]}),
+        );
+        assert!(
+            tells(&ctx(), &[m])
+                .iter()
+                .any(|t| t.code == "T3" && t.message.contains("match sides"))
+        );
+    }
+
+    #[test]
+    fn t6_skips_audio_quiz_and_t7_small_bank() {
+        let mut a =
+            q(json!({"type":"typed_answer","prompt":"Type what you hear","answers":["calling"]}));
+        assert!(has(&tells(&ctx(), std::slice::from_ref(&a)), "T6"));
+        a.audio = Some(QuizAudio::Face);
+        assert!(!has(&tells(&ctx(), &[a]), "T6"));
+        let small =
+            q(json!({"type":"cloze","prompt":"A {{c1::loses}} b","decoys":["wins","adds"]}));
+        assert!(
+            tells(&ctx(), &[small])
+                .iter()
+                .any(|t| t.message.contains("word bank has only 3 tiles"))
+        );
+    }
+
+    #[test]
+    fn render_card_no_automatic_left_and_card_level_tell() {
+        let s = sc(
+            "Pick",
+            &[
+                ("Wait", true),
+                ("Go", false),
+                ("Stay", false),
+                ("Leave", false),
+            ],
+        );
+        let o = q(json!({"type":"order","prompt":"P","items":["a","b"]}));
+        let t = q(json!({"type":"typed_answer","prompt":"P","answers":["a"]}));
+        assert!(
+            render_card(&ctx(), &[s, o, t])
+                .contains("Automatic quizzes still shown: none of the replaceable ones")
+        );
+        let tf = q(json!({"type":"true_false","prompt":"S","answer":true}));
+        assert!(render_card(&ctx(), &[tf.clone(), tf]).contains("- T5 card: all true_false"));
+    }
+
+    #[test]
+    fn true_false_without_answer_renders_missing() {
+        let tf = q(json!({"type":"true_false","prompt":"S"}));
+        let out = render_card(&ctx(), &[tf]);
+        assert!(out.contains("Answer: — (missing)"), "{out}");
+    }
+
+    #[test]
+    fn tells_and_render_cap_the_quiz_count() {
+        let tf = q(json!({"type":"true_false","prompt":"S","answer":true}));
+        let many = vec![tf; QUIZ_RENDER_MAX + 5];
+        let out = render_card(&ctx(), &many);
+        assert!(out.contains(&format!("Quiz {QUIZ_RENDER_MAX}/{QUIZ_RENDER_MAX}")));
+        assert!(!out.contains(&format!("Quiz {}/", QUIZ_RENDER_MAX + 1)));
+        assert!(
+            out.contains("Note: 5 more quizzes not shown; do not send `quizzes` back"),
+            "{out}"
+        );
     }
 }

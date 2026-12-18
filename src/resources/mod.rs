@@ -1557,7 +1557,7 @@ mod tests {
             format!("{QUIZ_TYPED_ANSWERS_MIN} to {QUIZ_TYPED_ANSWERS_MAX} accepted answers"),
             format!("at most {QUIZ_TYPED_ANSWER_MAX_CHARS}\n                          characters"),
             format!("{QUIZ_ORDER_ITEMS_MIN} to {QUIZ_ORDER_ITEMS_MAX} items"),
-            format!("at most {QUIZ_ORDER_DECOYS_MAX}\ndecoys"),
+            format!("order: at most {QUIZ_ORDER_DECOYS_MAX} decoys"),
             format!("at most {QUIZ_CLOZE_DECOYS_MAX} decoys"),
             format!("{QUIZ_MATCH_PAIRS_MIN} to {QUIZ_MATCH_PAIRS_MAX} pairs"),
             format!("{QUIZ_CLOZE_GAPS_MIN} to {QUIZ_CLOZE_GAPS_MAX} gaps"),
@@ -1597,7 +1597,7 @@ mod tests {
     #[test]
     fn test_card_schema_author_quizzes_has_rubric_audio_and_render_facts() {
         for needle in [
-            "never sees the card face",
+            "NEVER sees the card face",
             "decoys",
             "audio",
             "R1 ",
@@ -1614,10 +1614,7 @@ mod tests {
             "preview_quizzes",
             "review_quizzes",
         ] {
-            assert!(
-                CARD_SCHEMA_DOC.contains(&needle.replace("never sees", "NEVER sees")),
-                "missing {needle}"
-            );
+            assert!(CARD_SCHEMA_DOC.contains(needle), "missing {needle}");
         }
     }
 }

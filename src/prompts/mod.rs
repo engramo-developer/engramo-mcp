@@ -119,7 +119,7 @@ pub fn list_all() -> ListPromptsResult {
                   delete, and change nothing until you approve. No paid AI."),
             Some(vec![
                 PromptArgument::new("card_id")
-                    .with_description("UUID of one card to review (give card_id or catalog_id)")
+                    .with_description("UUID of one card to review (give card_id or catalog_id; card_id wins if both are given)")
                     .with_required(false),
                 PromptArgument::new("catalog_id")
                     .with_description("UUID of a catalog whose cards to review (give card_id or catalog_id)")
@@ -523,8 +523,9 @@ fn review_quizzes(card_id: Option<&str>, catalog_id: Option<&str>) -> GetPromptR
                 the card's whole list, so send the WHOLE list back: kept quizzes with their `id`, \
                 rewrites with their `id`, deleted ones omitted. Send `catalog_ids` (from \
                 `catalogs[].id`), `order_number` and `version` from `get_card`; on a Conflict \
-                error, `get_card` and retry. If a card shows `quizzesSkipped` above 0, do not send \
-                its `quizzes`.\n\
+                error, `get_card` and retry. If `preview_quizzes` says stored quizzes could not be \
+                read (or `get_card` shows `quizzesSkipped` above 0), do not send that card's \
+                `quizzes`.\n\
              \n\
              Zero quizzes on a card is a valid outcome: a quiz that only repeats the card or can \
              be answered without knowing the fact is worse than none. Never invent facts: base \
@@ -1042,6 +1043,28 @@ mod tests {
         };
         assert!(text(PROMPT_CREATE_FLASHCARD).contains("quizzes"));
         assert!(text(PROMPT_CREATE_LANGUAGE_DECK).contains("add_quizzes"));
+    }
+
+    #[test]
+    fn test_review_quizzes_prompt_card_and_no_args() {
+        let render = |a: &[(&str, &str)]| {
+            let r = get(GetPromptRequestParams::new(PROMPT_REVIEW_QUIZZES).with_arguments(args(a)))
+                .unwrap();
+            let ContentBlock::Text(TextContent { text, .. }) = &r.messages[0].content else {
+                panic!("expected text content");
+            };
+            text.clone()
+        };
+        let t = render(&[("card_id", "CARD-1"), ("catalog_id", "CAT-9")]);
+        assert!(
+            t.contains("card `CARD-1` (pass it as `card_id`)") && !t.contains("CAT-9"),
+            "{t}"
+        );
+        let t = render(&[]);
+        assert!(
+            t.contains("ask for it if missing") && t.contains("search_catalogs"),
+            "{t}"
+        );
     }
 
     #[test]

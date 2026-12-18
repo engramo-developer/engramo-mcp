@@ -9,13 +9,17 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::dto::{AuthorQuiz, CardDto};
-use crate::quiz_preview::{CardCtx, one_line, render_card, tells, truncate};
+use crate::dto::{AuthorQuiz, CardDto, QUIZ_RENDER_MAX};
+use crate::quiz_preview::{
+    CardCtx, one_line, render_card, render_card_with_tells, tells, truncate,
+};
 use crate::server::EngramoMcpServer;
 use crate::tools::catalogs::{err_result, ok_json, ok_text, parse_uuid};
 
 const DEFAULT_PAGE: u32 = 10;
 const MAX_PAGE: u32 = 25;
+/// Cap on a draft `face` / `back` of `check_quizzes` (the tells scan them per answer).
+const DRAFT_SIDE_MAX_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PreviewQuizzesParams {
@@ -62,7 +66,6 @@ pub struct CheckQuizzesParams {
 /// Renders one catalog page. Pure: the tool fetches, this formats.
 pub(crate) fn render_catalog_page(
     cards: &[CardDto],
-    back_language: Option<&str>,
     next_cursor: Option<&str>,
     only_flagged: bool,
 ) -> String {
@@ -74,9 +77,9 @@ pub(crate) fn render_catalog_page(
             without.push(format!("\"{}\"", truncate(&one_line(&card.face.text), 30)));
             continue;
         }
-        let ctx = CardCtx::from_card(card, back_language.map(str::to_owned));
+        let ctx = CardCtx::from_card(card);
         let n_tells = tells(&ctx, &card.quizzes).len();
-        q_total += card.quizzes.len();
+        q_total += card.quizzes.len().min(QUIZ_RENDER_MAX);
         t_total += n_tells;
         if only_flagged && n_tells == 0 {
             unflagged += 1;
@@ -117,26 +120,38 @@ pub(crate) fn render_catalog_page(
     out
 }
 
-/// The `check_quizzes` report: hard errors, then the learner view and the tells.
+/// The `check_quizzes` report: hard errors (one `E` line per bad quiz; no learner view then),
+/// else the learner view and the tells.
 pub(crate) fn render_check(ctx: &CardCtx, quizzes: &[AuthorQuiz]) -> String {
-    let errors: Vec<String> = match crate::dto::check_quizzes(quizzes) {
-        Ok(()) => vec![],
-        Err(e) => vec![format!("E {e}")],
-    };
-    let n_tells = tells(ctx, quizzes).len();
-    let head = if errors.is_empty() && n_tells == 0 {
+    let errors: Vec<String> = quizzes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, q)| {
+            crate::dto::check_quizzes(std::slice::from_ref(q))
+                .err()
+                .map(|e| {
+                    format!(
+                        "E {}",
+                        e.replacen("quizzes[0]", &format!("quizzes[{i}]"), 1)
+                    )
+                })
+        })
+        .collect();
+    if !errors.is_empty() {
+        let n = errors.len();
+        return format!(
+            "{n} {}\n{}\n\nFix the E lines and call check_quizzes again.",
+            if n == 1 { "error" } else { "errors" },
+            errors.join("\n")
+        );
+    }
+    let ts = tells(ctx, quizzes);
+    let head = if ts.is_empty() {
         "OK to save".to_string()
     } else {
-        format!("{} errors, {} tells", errors.len(), n_tells)
+        format!("0 errors, {} tells", ts.len())
     };
-    let mut out = head;
-    for e in &errors {
-        out.push('\n');
-        out.push_str(e);
-    }
-    out.push_str("\n\n");
-    out.push_str(&render_card(ctx, quizzes));
-    out
+    format!("{head}\n\n{}", render_card_with_tells(ctx, quizzes, &ts))
 }
 
 /// `quizTells` entries of one saved card: `{card, quiz, code, message}` (`quiz` is 1-based, null
@@ -145,7 +160,7 @@ pub(crate) fn quiz_tells(card: &CardDto) -> Vec<Value> {
     if card.quizzes.is_empty() {
         return vec![];
     }
-    let ctx = CardCtx::from_card(card, None);
+    let ctx = CardCtx::from_card(card);
     tells(&ctx, &card.quizzes)
         .into_iter()
         .map(|t| {
@@ -176,14 +191,15 @@ pub(crate) fn card_result(card: &CardDto) -> CallToolResult {
 
 /// The result of `generate_cards`: the array of cards, each with its own `quizTells` when any.
 pub(crate) fn cards_result(cards: &[CardDto]) -> CallToolResult {
-    if cards.iter().all(|c| quiz_tells(c).is_empty()) {
+    let per_card: Vec<Vec<Value>> = cards.iter().map(quiz_tells).collect();
+    if per_card.iter().all(Vec::is_empty) {
         return ok_json(&cards);
     }
     let arr: Vec<Value> = cards
         .iter()
-        .map(|c| {
+        .zip(per_card)
+        .map(|(c, t)| {
             let mut v = serde_json::to_value(c).unwrap_or(Value::Null);
-            let t = quiz_tells(c);
             if !t.is_empty() {
                 v["quizTells"] = Value::Array(t);
             }
@@ -221,7 +237,7 @@ impl EngramoMcpServer {
                 Err(e) => err_result(e),
                 Ok(id) => match self.client.get_card(id).await {
                     Ok(card) => {
-                        let ctx = CardCtx::from_card(&card, None);
+                        let ctx = CardCtx::from_card(&card);
                         let mut out =
                             format!("Card id: {}\n{}", card.id, render_card(&ctx, &card.quizzes));
                         if card.quizzes_skipped > 0 {
@@ -239,10 +255,6 @@ impl EngramoMcpServer {
                 Err(e) => err_result(e),
                 Ok(id) => {
                     let limit = p.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
-                    let back_language = match self.client.get_catalog(id).await {
-                        Ok(c) => c.classification.back_languages.first().cloned(),
-                        Err(e) => return Ok(err_result(e)),
-                    };
                     match self
                         .client
                         .list_cards(id, Some(i64::from(limit)), p.cursor.as_deref())
@@ -250,7 +262,6 @@ impl EngramoMcpServer {
                     {
                         Ok(resp) => ok_text(render_catalog_page(
                             &resp.data,
-                            back_language.as_deref(),
                             resp.cursor.as_deref(),
                             p.only_flagged.unwrap_or(false),
                         )),
@@ -270,18 +281,34 @@ impl EngramoMcpServer {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        description = "Dry-run for author quizzes BEFORE generate_card / generate_cards / generate_catalog_with_cards / update_card: hard errors (would be a 400) + the learner view + tells. Fix every E line; fix each tell or tell the user why it stays; then judge R1–R6. Saves nothing. Pass the draft `face` and `back` text (or a saved `card_id`); set face_has_audio / back_has_audio to true when the draft card will have audio or TTS on that side."
+        description = "Dry-run for author quizzes BEFORE generate_card / generate_cards / generate_catalog_with_cards / update_card: hard errors (would be a 400; one E line per bad quiz, and nothing else until they are fixed), else the learner view + tells. Fix every E line; fix each tell or tell the user why it stays; then judge R1–R6. Saves nothing. Pass the draft `face` and `back` text (or a saved `card_id`); set face_has_audio / back_has_audio to true when the draft card will have audio or TTS on that side."
     )]
     pub async fn check_quizzes(
         &self,
         Parameters(p): Parameters<CheckQuizzesParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        if p.quizzes.len() > QUIZ_RENDER_MAX {
+            return Ok(err_result(format!(
+                "at most {QUIZ_RENDER_MAX} quizzes per card"
+            )));
+        }
+        if p.face
+            .as_ref()
+            .is_some_and(|f| f.len() > DRAFT_SIDE_MAX_BYTES)
+            || p.back
+                .as_ref()
+                .is_some_and(|b| b.len() > DRAFT_SIDE_MAX_BYTES)
+        {
+            return Ok(err_result(format!(
+                "face/back draft text is over {DRAFT_SIDE_MAX_BYTES} bytes"
+            )));
+        }
         let mut ctx = CardCtx::default();
         if let Some(card_id) = &p.card_id {
             match parse_uuid(card_id) {
                 Err(e) => return Ok(err_result(e)),
                 Ok(id) => match self.client.get_card(id).await {
-                    Ok(card) => ctx = CardCtx::from_card(&card, None),
+                    Ok(card) => ctx = CardCtx::from_card(&card),
                     Err(e) => return Ok(err_result(e)),
                 },
             }
@@ -382,20 +409,9 @@ mod tests {
         }
     }
 
-    async fn catalog_mock(m: &MockServer) {
-        Mock::given(method("GET"))
-            .and(path(format!("/catalogs/{CAT}")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": CAT, "name": "Spanish", "version": 1, "speakLangs": ["en"]
-            })))
-            .mount(m)
-            .await;
-    }
-
     #[tokio::test]
     async fn preview_catalog_mode_pages_and_lists_cards_without_quizzes() {
         let m = MockServer::start().await;
-        catalog_mock(&m).await;
         Mock::given(method("GET"))
             .and(path(format!("/catalogs/{CAT}/cards")))
             .and(query_param("limit", "10"))
@@ -433,7 +449,6 @@ mod tests {
     #[tokio::test]
     async fn preview_catalog_mode_only_flagged_and_limit_clamp() {
         let m = MockServer::start().await;
-        catalog_mock(&m).await;
         // 25 = clamped from 99
         Mock::given(method("GET"))
             .and(path(format!("/catalogs/{CAT}/cards")))
@@ -481,8 +496,49 @@ mod tests {
             .await
             .unwrap();
         let t = text(&r);
-        assert!(t.starts_with("1 errors, "), "{t}");
-        assert!(t.lines().nth(1).unwrap().starts_with("E "), "{t}");
+        assert!(t.starts_with("1 error\n"), "{t}");
+        assert!(t.lines().nth(1).unwrap().starts_with("E quizzes[0]"), "{t}");
+        assert!(
+            !t.contains("Quiz 1/1"),
+            "no learner view with hard errors: {t}"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_quizzes_reports_every_bad_quiz() {
+        let s = server("http://localhost:1".into());
+        let bad = json!([
+            {"type":"single_choice","prompt":"p"},
+            good_quiz(),
+            {"type":"single_choice","prompt":"q"}
+        ]);
+        let t = text(
+            &s.check_quizzes(Parameters(check_params(bad)))
+                .await
+                .unwrap(),
+        );
+        assert!(t.starts_with("2 errors\n"), "{t}");
+        assert!(
+            t.contains("E quizzes[0]") && t.contains("E quizzes[2]"),
+            "{t}"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_quizzes_rejects_oversized_input_before_any_work() {
+        let s = server("http://localhost:1".into());
+        let many = json!(vec![good_quiz(); QUIZ_RENDER_MAX + 1]);
+        let r = s
+            .check_quizzes(Parameters(check_params(many)))
+            .await
+            .unwrap();
+        assert_eq!(r.is_error, Some(true));
+        assert!(text(&r).contains("at most"), "{r:?}");
+        let mut p = check_params(json!([good_quiz()]));
+        p.face = Some("x".repeat(DRAFT_SIDE_MAX_BYTES + 1));
+        let r = s.check_quizzes(Parameters(p)).await.unwrap();
+        assert_eq!(r.is_error, Some(true));
+        assert!(!text(&r).contains("Quiz 1/1"), "{r:?}");
     }
 
     #[tokio::test]
@@ -563,6 +619,264 @@ mod tests {
         let clean: CardDto = serde_json::from_value(card_json(CARD, json!([good_quiz()]))).unwrap();
         let t = text(&card_result(&clean));
         assert!(!t.contains("quizTells"), "{t}");
+    }
+
+    fn status_mock(verb: &str, p: String, code: u16) -> Mock {
+        Mock::given(method(verb))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(code).set_body_json(json!({"message":"nope"})))
+    }
+
+    #[tokio::test]
+    async fn preview_card_mode_invalid_uuid_makes_no_request() {
+        let m = MockServer::start().await;
+        let r = server(m.uri())
+            .preview_quizzes(Parameters(preview(Some("not-a-uuid"), None)))
+            .await
+            .unwrap();
+        assert_eq!(r.is_error, Some(true));
+        assert!(m.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn preview_card_mode_not_found_is_error_result() {
+        let m = MockServer::start().await;
+        status_mock("GET", format!("/cards/{CARD}"), 404)
+            .mount(&m)
+            .await;
+        let r = server(m.uri())
+            .preview_quizzes(Parameters(preview(Some(CARD), None)))
+            .await
+            .unwrap();
+        assert_eq!(r.is_error, Some(true));
+        assert!(!text(&r).is_empty());
+    }
+
+    #[tokio::test]
+    async fn preview_catalog_mode_invalid_uuid_makes_no_request() {
+        let m = MockServer::start().await;
+        let r = server(m.uri())
+            .preview_quizzes(Parameters(preview(None, Some("bad"))))
+            .await
+            .unwrap();
+        assert_eq!(r.is_error, Some(true));
+        assert!(m.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn preview_catalog_mode_list_cards_error_is_error_result() {
+        let m = MockServer::start().await;
+        status_mock("GET", format!("/catalogs/{CAT}/cards"), 500)
+            .mount(&m)
+            .await;
+        let r = server(m.uri())
+            .preview_quizzes(Parameters(preview(None, Some(CAT))))
+            .await
+            .unwrap();
+        assert_eq!(r.is_error, Some(true));
+    }
+
+    fn skipped_card() -> Value {
+        card_json(
+            CARD,
+            json!([good_quiz(), {"type":"image_occlusion","prompt":"x"}]),
+        )
+    }
+
+    #[tokio::test]
+    async fn preview_card_mode_reports_skipped_quizzes() {
+        let m = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/cards/{CARD}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(skipped_card()))
+            .mount(&m)
+            .await;
+        let r = server(m.uri())
+            .preview_quizzes(Parameters(preview(Some(CARD), None)))
+            .await
+            .unwrap();
+        let t = text(&r);
+        assert!(
+            t.contains("Note: 1 stored quiz(zes) could not be read"),
+            "{t}"
+        );
+        assert!(t.contains("do not send `quizzes` back"), "{t}");
+    }
+
+    #[test]
+    fn render_catalog_page_skipped_only_card_is_rendered_not_listed() {
+        let c: CardDto = serde_json::from_value(card_json(
+            CARD,
+            json!([{"type":"image_occlusion","prompt":"x"}]),
+        ))
+        .unwrap();
+        assert_eq!(c.quizzes_skipped, 1);
+        let t = render_catalog_page(&[c], None, false);
+        assert!(t.contains(&format!("Card id: {CARD}")), "{t}");
+        assert!(t.contains("Note: 1 stored quiz(zes)"), "{t}");
+        assert!(!t.contains("No author quizzes ("), "{t}");
+    }
+
+    #[tokio::test]
+    async fn check_quizzes_invalid_card_id_makes_no_request() {
+        let m = MockServer::start().await;
+        let mut p = check_params(json!([good_quiz()]));
+        p.card_id = Some("nope".into());
+        let r = server(m.uri()).check_quizzes(Parameters(p)).await.unwrap();
+        assert_eq!(r.is_error, Some(true));
+        assert!(m.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn check_quizzes_card_not_found_is_error_result() {
+        let m = MockServer::start().await;
+        status_mock("GET", format!("/cards/{CARD}"), 404)
+            .mount(&m)
+            .await;
+        let mut p = check_params(json!([good_quiz()]));
+        p.card_id = Some(CARD.into());
+        let r = server(m.uri()).check_quizzes(Parameters(p)).await.unwrap();
+        assert_eq!(r.is_error, Some(true));
+    }
+
+    #[tokio::test]
+    async fn check_quizzes_explicit_face_overrides_stored_card() {
+        let m = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/cards/{CARD}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(card_json(CARD, json!([]))))
+            .mount(&m)
+            .await;
+        let mut p = check_params(json!([good_quiz()]));
+        p.card_id = Some(CARD.into());
+        p.face = Some("perro".into());
+        p.back = None;
+        let t = text(&server(m.uri()).check_quizzes(Parameters(p)).await.unwrap());
+        let card_line = t.lines().find(|l| l.starts_with("Card:")).unwrap();
+        assert!(
+            card_line.contains("perro") && !card_line.contains("hermano"),
+            "{t}"
+        );
+        assert!(card_line.contains("brother"), "{t}");
+    }
+
+    #[tokio::test]
+    async fn check_quizzes_back_has_audio_flag_makes_back_playable() {
+        let quiz =
+            json!([{"type":"true_false","prompt":"Is it polite?","answer":true,"audio":"back"}]);
+        let mut p = check_params(quiz);
+        p.back_has_audio = Some(true);
+        let t = text(
+            &server("http://localhost:1".into())
+                .check_quizzes(Parameters(p))
+                .await
+                .unwrap(),
+        );
+        assert!(t.contains("Audio: plays the back"), "{t}");
+        assert!(!t.contains("T9"), "{t}");
+    }
+
+    #[tokio::test]
+    async fn generate_cards_result_adds_quiz_tells_per_card() {
+        let m = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/cards"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(card_json(CARD, json!([bad_tell_quiz()]))),
+            )
+            .up_to_n_times(1)
+            .mount(&m)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/cards"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(card_json(CARD2, json!([good_quiz()]))),
+            )
+            .mount(&m)
+            .await;
+        let r = server(m.uri())
+            .generate_cards(Parameters(
+                serde_json::from_value(json!({
+                    "catalog_id": CAT,
+                    "cards": [
+                        {"face": {"text": "a"}, "back": {"text": "b"}, "quizzes": [bad_tell_quiz()]},
+                        {"face": {"text": "c"}, "back": {"text": "d"}, "quizzes": [good_quiz()]}
+                    ]
+                }))
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert!(!r.is_error.unwrap_or(false), "{r:?}");
+        let v: Value = serde_json::from_str(&text(&r)).unwrap();
+        assert!(
+            v[0]["quizTells"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["code"] == "T10" && x["card"] == CARD),
+            "{v}"
+        );
+        assert!(v[1].get("quizTells").is_none(), "{v}");
+    }
+
+    #[test]
+    fn cards_result_all_clean_is_plain_array() {
+        let cards: Vec<CardDto> = [CARD, CARD2]
+            .iter()
+            .map(|id| serde_json::from_value(card_json(id, json!([good_quiz()]))).unwrap())
+            .collect();
+        let v: Value = serde_json::from_str(&text(&cards_result(&cards))).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 2);
+        assert!(
+            v.as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c.get("quizTells").is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn update_card_result_has_quiz_tells() {
+        let m = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/cards/{CARD}")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(card_json(CARD, json!([bad_tell_quiz()]))),
+            )
+            .mount(&m)
+            .await;
+        let r = server(m.uri())
+            .update_card(Parameters(
+                serde_json::from_value(json!({
+                    "card_id": CARD, "catalog_ids": [CARD], "order_number": 1, "version": 1,
+                    "quizzes": [bad_tell_quiz()]
+                }))
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert!(!r.is_error.unwrap_or(false), "{r:?}");
+        let v: Value = serde_json::from_str(&text(&r)).unwrap();
+        assert!(
+            v["quizTells"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["code"] == "T10"),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn quiz_tells_card_level_tell_has_null_quiz() {
+        let tf = json!({"type":"true_false","prompt":"Is it polite?","answer":true});
+        let c: CardDto = serde_json::from_value(card_json(CARD, json!([tf.clone(), tf]))).unwrap();
+        let t = quiz_tells(&c);
+        assert!(
+            t.iter().any(|x| x["code"] == "T5" && x["quiz"].is_null()),
+            "{t:?}"
+        );
     }
 
     #[test]
