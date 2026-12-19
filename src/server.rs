@@ -96,7 +96,8 @@ impl EngramoMcpServer {
             + Self::search_tools_router()
             + Self::media_tools_router()
             + Self::generate_tools_router()
-            + Self::youtube_tools_router();
+            + Self::youtube_tools_router()
+            + Self::quiz_tools_router();
         if paid_ai_enabled {
             tool_router += Self::paid_ai_tools_router();
         }
@@ -739,7 +740,7 @@ impl EngramoMcpServer {
             version: p.version,
         };
         Ok(match self.client.update_card(card_id, &req).await {
-            Ok(card) => ok_json(&card),
+            Ok(card) => crate::tools::quizzes::card_result(&card),
             Err(e) => err_result(e),
         })
     }
@@ -1857,6 +1858,7 @@ fn prepare_card_patch(patch: &mut crate::dto::CardContentPatch) -> Result<(), St
         visual_type: None,
         youtube: None,
         youtube_status: None,
+        tts: None,
     };
     check_card_content(&content)?;
     normalize_card_content(&mut content);
@@ -1995,8 +1997,9 @@ fn sanitize_styles(content: &mut crate::dto::CardContent) {
 }
 
 fn normalize_card_content(content: &mut crate::dto::CardContent) {
-    // `youtubeStatus` is response-only: never forward a client-supplied value on a write.
+    // `youtubeStatus` and `tts` are response-only: never forward a client-supplied value on a write.
     content.youtube_status = None;
+    content.tts = None;
     // Save sanitized original text as a validation anchor. An empty anchor means the LLM
     // omitted `text`, so skip validation and derive from spans (backward-compatible path).
     let anchor = sanitize_text(&content.text).trim().to_owned();
@@ -2104,7 +2107,7 @@ impl EngramoMcpServer {
             quizzes: p.quizzes,
         };
         Ok(match self.client.create_card(&req).await {
-            Ok(card) => ok_json(&card),
+            Ok(card) => crate::tools::quizzes::card_result(&card),
             Err(e) => err_result(e),
         })
     }
@@ -2324,7 +2327,7 @@ impl EngramoMcpServer {
                 }
             }
         }
-        Ok(ok_json(&created_cards))
+        Ok(crate::tools::quizzes::cards_result(&created_cards))
     }
 }
 
@@ -3516,6 +3519,14 @@ mod tests {
         normalize_card_content(&mut c);
         assert!(c.youtube_status.is_none());
         assert!(c.youtube.is_some());
+    }
+
+    #[test]
+    fn test_normalize_card_content_clears_tts() {
+        let mut c = CardContent::plain("hola");
+        c.tts = Some(serde_json::json!({"voice": "x"}));
+        normalize_card_content(&mut c);
+        assert!(c.tts.is_none());
     }
 
     #[tokio::test]
@@ -7059,6 +7070,7 @@ mod tests {
             visual_type: None,
             youtube: None,
             youtube_status: None,
+            tts: None,
         };
         normalize_card_content(&mut content);
         assert_eq!(content.text, "Me estoy muriendo de ganas de verte pronto.");
@@ -7091,6 +7103,7 @@ mod tests {
             visual_type: None,
             youtube: None,
             youtube_status: None,
+            tts: None,
         };
         normalize_card_content(&mut content);
         assert_eq!(content.text, "Ella está vistiendo a su hija.");
@@ -7117,6 +7130,7 @@ mod tests {
             visual_type: None,
             youtube: None,
             youtube_status: None,
+            tts: None,
         };
         normalize_card_content(&mut content);
         assert_eq!(content.text, "Ella está vistiendo a su hija.");
@@ -7137,6 +7151,7 @@ mod tests {
             visual_type: None,
             youtube: None,
             youtube_status: None,
+            tts: None,
         };
         normalize_card_content(&mut content);
         assert_eq!(content.text, "Me gusta el café.");
@@ -7948,7 +7963,7 @@ mod tests {
         let client = EngramoClient::new("http://localhost", "engramo_test");
         let server = EngramoMcpServer::new(client, true).with_tts(fake_tts_engine());
         let tools = server.tool_router.list_all();
-        assert_eq!(tools.len(), 44, "37 core + 5 paid AI + 2 local TTS");
+        assert_eq!(tools.len(), 46, "39 core + 5 paid AI + 2 local TTS");
         for t in &tools {
             let n = &t.name;
             assert!(t.title.is_some(), "{n}: missing title");
@@ -8016,6 +8031,8 @@ mod tests {
             "get_catalog",
             "list_cards",
             "get_card",
+            "preview_quizzes",
+            "check_quizzes",
             "search_global",
             "search_catalogs",
             "search_learning_paths",
@@ -8045,7 +8062,7 @@ mod tests {
             false,
         );
         let tools = server.tool_router.list_all();
-        assert_eq!(tools.len(), 37, "http-mode tool count");
+        assert_eq!(tools.len(), 39, "http-mode tool count");
         for t in &tools {
             let n = &t.name;
             let a = t

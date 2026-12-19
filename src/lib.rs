@@ -6,6 +6,7 @@ pub mod error;
 pub mod error_reporting;
 pub mod http_auth;
 pub mod prompts;
+pub mod quiz_preview;
 pub mod resources;
 pub mod server;
 pub mod subscription;

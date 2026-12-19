@@ -327,15 +327,20 @@ Quiz fields (JSON, camelCase):
   answer        bool      true_false ONLY. REQUIRED: true when the statement in `prompt` is true.
   pairs         [{left, right}]  match ONLY. 2 to 6 pairs, one line each (at most 300 bytes);
                           the lefts are distinct and the rights are distinct.
-  (cloze has no own field: the gaps are in `prompt`, written {{c1::answer}} or
-                          {{c1::answer::hint}}; see the cloze rules below.)
+  (cloze has no gap field: the gaps are in `prompt`, written {{c1::answer}} or
+                          {{c1::answer::hint}}; see the cloze rules below. Its extra tiles are `decoys`.)
   answers       String[]  typed_answer ONLY. 1 to 5 accepted answers, one line each, at most 200
                           characters (and 300 bytes) each.
   caseSensitive bool      typed_answer ONLY. Default false.
   items         String[]  order ONLY. 2 to 12 items in the RIGHT order (repeats allowed), one line
                           each, at most 300 bytes.
-  decoys        String[]  order ONLY. Optional, at most 4 decoys, one line each, distinct, never
-                          equal to an item.
+  decoys        String[]  order AND cloze only. Optional, one line each, distinct. order: at most 4
+                          decoys, never equal to an item. cloze: at most 6 decoys, never equal to a gap
+                          answer (case-insensitive); they join the level-1 word bank.
+  audio         String    Optional, every type: \"face\" or \"back\". Plays that side's audio (what its
+                          speaker plays) once when the quiz opens and from a play button. The prompt never
+                          shows the face, so with `audio: \"face\"` the learner HEARS it: do not also write
+                          the face text in the prompt.
 All text is Markdown (no images, no `media:` links); items, decoys, answers and pair sides are
 single lines.
 
@@ -349,50 +354,73 @@ Limits per card: at most 10 quizzes and 64 KiB of quizzes in total (a plan may s
 the error names them). A violation is a 400 QUIZ_INVALID whose message starts with the path of the
 bad field, e.g. quizzes[1].options. Fix that field and retry; do not retry the same payload.
 
-How to write them (HARD, plausible distractors; this is what makes author quizzes worth having):
-Short cards (a word, a phrase, a sentence): write the author versions of the automatic quizzes.
-They replace the automatic ones, so write the meaning question first.
-  1. single_choice that asks the meaning: the prompt is the face, the options are the back plus 3 to
-     5 wrong meanings. (An `order` of the face's words with 2 to 4 decoys, and a typed_answer with
-     every accepted way to write the face, complete the set.)
-  2. Wrong options use the same language, register, length (within 25 %) and punctuation as the
-     right answer. Never a sentence about something else.
-  3. A wrong option changes ONE thing a learner of this card must know: a content word (hermano ->
+How the learner sees it (verified in the app):
+  - The learner NEVER sees the card face or back during an author quiz: only the prompt (with its
+    options, tiles or fields), then the explanation and a \"Show card\" button after answering. So every
+    prompt is self-contained: never \"this phrase/line/word\", \"above\", \"the card\". Put the material in the
+    prompt, or use `audio`.
+  - Levels 1 to 3 get harder as the card matures. single_choice: level 1 with more than 3 options shows the
+    right one + 2 random wrong ones (write 4 to 6 options, ALL plausible); higher levels show all.
+    cloze: level 1 = word bank (the gap answers + `decoys`, shuffled tiles); level 2 = typed, the answer's
+    first letters shown; level 3 = typed. A cloze hint is shown inside the gap's box. order: shuffled tiles
+    dragged into place (level 1 pre-places the first item; decoys join at level 3). match: lefts in your
+    order, rights shuffled. multi_choice: checkboxes. true_false: True/False buttons. typed_answer: a text
+    field. Options are always shuffled: the right one is never \"first\".
+  - With `audio` a play button sits in the prompt and the side plays once when the quiz opens.
+
+Which quiz for which goal (a card's quizzes should cover different facts):
+  | Card teaches                          | Use                                                        |
+  | decisions, scenarios (sales, triage)  | single_choice, 4 to 6 plausible options; multi_choice \"spot all valid/wrong\" |
+  | procedures, workflows, code           | order with decoys from wrong steps; match                   |
+  | terms, concepts                       | match, typed_answer, multi_choice                           |
+  | exact phrases, syntax                 | typed_answer, order of tokens, cloze WITH 3 to 4 same-category decoys |
+  | listening, reacting (language, calls) | any type with `audio: \"face\"`, face text NOT in the prompt |
+  true_false only for one real misconception (a false statement a learner believes).
+
+Rubric: write a quiz ONLY if it passes R1 to R6. Zero author quizzes is fine: a short language card is
+often covered by the automatic quizzes.
+Before saving call check_quizzes; preview_quizzes shows saved quizzes; the review_quizzes prompt runs a full review.
+  R1 What does it test? One thing from this card. Pointless: delete.
+  R2 Answerable without knowing the card (common sense, odd one out, longest option, grammar, word bank)?
+     Guessable: rewrite.
+  R3 Is every wrong option a real learner mistake, same length and tone? Weak distractors: rewrite.
+  R4 Does it add something the automatic quizzes and the card's other quizzes do not? Duplicate: delete or merge.
+  R5 Exactly one right answer (multi_choice: exactly the marked ones)? Ambiguous: fix.
+  R6 Self-contained (the face is hidden) and still matching the card's face and back? Broken or stale: rewrite.
+
+Anti-patterns:
+  - A deictic prompt (\"this line\", \"above\", \"the card\"): the learner has nothing to look at.
+  - A cloze without decoys, or whose gaps differ in part of speech: the word bank solves itself by grammar.
+  - A hint that names or narrows to the answer (it sits inside the gap, next to the bank).
+  - Distractors that differ in length, tone or register from the right answer; jokes, absurd options.
+  - Repeating what an automatic quiz (meaning, build the phrase, translate and type) or another quiz asks.
+
+Writing rules:
+  1. Wrong options use the same language, register, length (within 25 %) and punctuation as the right
+     answer. Never a sentence about something else.
+  2. A wrong option changes ONE thing a learner of this card must know: a content word (hermano ->
      hermana), the verb, the person or number, a negation, a false friend.
-  4. NEVER a correct answer. A tense swap the other language cannot tell apart is a correct
+  3. NEVER a correct answer. A tense swap the other language cannot tell apart is a correct
      translation, not a distractor: Ukrainian \"написав\" covers \"ha escrito\", \"escribió\" and
-     \"había escrito\", so \"Mi hermano escribió...\" is not a wrong option for that card; in a
-     typed_answer it goes into `answers`. Synonyms and paraphrases of the right answer are correct
-     answers too.
-  5. Decoys (order) are words a learner confuses with the face's words (\"escribido\", \"hermana\",
-     \"leído\"), never a word of the face. Typical learner errors make good decoys.
-  6. No \"all of the above\", no jokes, no notes in parentheses.
-  7. When a card's face or back changes, rewrite its quizzes in the same update_card call: they copy
-     the sides.
-  8. Prompt = a short instruction, then the material on its own line in **bold**, so the learner tells
+     \"había escrito\"; in a typed_answer it goes into `answers`. Synonyms and paraphrases of the right
+     answer are correct answers too.
+  4. Decoys (order, cloze) are words a learner confuses with the real ones (\"escribido\", \"hermana\",
+     \"leído\"), same category as the answers, never a word of the face. No \"all of the above\", no jokes,
+     no notes in parentheses.
+  5. order: exactly ONE valid order, because the learner is graded against `items` as written. If two
+     items can swap and still be right, make one depend on the other, merge them or drop one. The prompt
+     states the criterion (\"so it compiles and prints `3`\", \"from first to last\"). Decoys must be wrong
+     in every position.
+  6. When a card's face or back changes, rewrite its quizzes in the same update_card call: they copy the sides.
+  7. Prompt = a short instruction, then the material on its own line in **bold**, so the learner tells
      the task from the content: \"Що означає це речення?\\n\\n**Mi hermano ha escrito...**\". Write the
      instruction and the `explanation` in the learner's language (the catalog's back language, e.g.
      Ukrainian for a Spanish-Ukrainian deck), never in English unless the back language is English.
-Knowledge cards (facts, concepts, code): 2 to 4 author quizzes: one fact each, plausible wrong
-options, always an `explanation`, code in fenced blocks (language-tagged), short typed answers.
-When to use each type (the four author-only ones ADD to the rotation, they replace nothing):
-  - multi_choice: a fact with several right answers (\"which of these ...\"); make the wrong options
-    plausible and keep the right ones from being the longest. Never a single right option (use
-    single_choice then).
-  - true_false: one claim that is clearly true or false; write false statements as a typical
-    misconception, not a trick. Alternate true and false across a card's quizzes.
-  - cloze: a sentence, definition or code line with the key terms blanked; blank the word that
-    carries the meaning, 1 to 3 gaps, a hint when several answers fit.
-  - match: 3 to 5 related pairs (term - definition, word - translation, function - result).
-  - typed_answer: a short recall with a few accepted spellings.
-  - order: exactly ONE valid order, because the learner is graded against `items` as written. Check
-    that no two items can swap and still be right (independent code lines, steps that can happen in
-    any order); if two can, make one depend on the other (use the value it produces), merge them or
-    drop one. The prompt states the criterion that decides the order (\"so it compiles and prints
-    `3`\", \"from first to last\"). Decoys must be wrong in every position.
-Language cards: single_choice, order and typed_answer cover the meaning; add a cloze (the sentence
-with the verb or key word blanked, the meaning of the blanked word as a short hint, at most 60 characters) or a match (word - translation)
-only when the card holds enough material.
+  8. Always an `explanation`; code in fenced blocks (language-tagged); typed answers short; blank the word
+     that carries the meaning in a cloze (1 to 3 gaps).
+Knowledge cards (facts, concepts, code): only the facts worth testing, at most 4, one fact each.
+Short language cards: the automatic quizzes already cover meaning, phrase building and typing; add a quiz
+only when it is harder or different (a listening quiz, a cloze with decoys, a match).
 
 Author-only quiz examples (knowledge card about Rust threads):
 [
@@ -410,6 +438,7 @@ Author-only quiz examples (knowledge card about Rust threads):
     \"explanation\": \"The process ends with `main`, killing the spawned threads.\" },
   { \"type\": \"cloze\",
     \"prompt\": \"Fill in the blanks:\\n\\n```rust\\nlet h = thread::{{c1::spawn}}(|| work());\\nh.{{c2::join::waits}}().unwrap();\\n```\",
+    \"decoys\": [\"scope\", \"detach\", \"park\"],
     \"explanation\": \"`join` blocks until the thread ends.\" },
   { \"type\": \"match\",
     \"prompt\": \"Match each type with its job:\",
@@ -418,6 +447,15 @@ Author-only quiz examples (knowledge card about Rust threads):
       { \"left\": \"`Arc`\", \"right\": \"shared ownership across threads\" },
       { \"left\": \"`mpsc`\", \"right\": \"message passing\" } ] }
 ]
+
+Listening quiz (face \"Could you send me the invoice by Friday?\", the learner hears it, the face text is NOT in the prompt):
+{ \"type\": \"single_choice\", \"audio\": \"face\",
+  \"prompt\": \"Клієнт щойно це сказав. Найкраща відповідь?\",
+  \"options\": [
+    { \"text\": \"Sure, I'll send it before Friday.\", \"correct\": true },
+    { \"text\": \"Sure, I'll send it after Friday.\", \"correct\": false },
+    { \"text\": \"Sorry, I don't have an invoice for you.\", \"correct\": false },
+    { \"text\": \"Sure, you can send it to me by Friday.\", \"correct\": false } ] }
 
 Author quizzes for the card of Example 3's kind (face \"Mi hermano ha escrito un correo muy largo
 para explicarlo todo.\", back \"Мій брат написав дуже довгий лист, щоб усе пояснити.\"):
@@ -1519,7 +1557,8 @@ mod tests {
             format!("{QUIZ_TYPED_ANSWERS_MIN} to {QUIZ_TYPED_ANSWERS_MAX} accepted answers"),
             format!("at most {QUIZ_TYPED_ANSWER_MAX_CHARS}\n                          characters"),
             format!("{QUIZ_ORDER_ITEMS_MIN} to {QUIZ_ORDER_ITEMS_MAX} items"),
-            format!("at most {QUIZ_ORDER_DECOYS_MAX} decoys"),
+            format!("order: at most {QUIZ_ORDER_DECOYS_MAX} decoys"),
+            format!("at most {QUIZ_CLOZE_DECOYS_MAX} decoys"),
             format!("{QUIZ_MATCH_PAIRS_MIN} to {QUIZ_MATCH_PAIRS_MAX} pairs"),
             format!("{QUIZ_CLOZE_GAPS_MIN} to {QUIZ_CLOZE_GAPS_MAX} gaps"),
             format!("N is {QUIZ_CLOZE_NUMBER_MIN} to {QUIZ_CLOZE_NUMBER_MAX}"),
@@ -1550,6 +1589,30 @@ mod tests {
             "get_card first",
             "the material on its own line in **bold**",
             "in the learner's language",
+        ] {
+            assert!(CARD_SCHEMA_DOC.contains(needle), "missing {needle}");
+        }
+    }
+
+    #[test]
+    fn test_card_schema_author_quizzes_has_rubric_audio_and_render_facts() {
+        for needle in [
+            "NEVER sees the card face",
+            "decoys",
+            "audio",
+            "R1 ",
+            "R2 ",
+            "R3 ",
+            "R4 ",
+            "R5 ",
+            "R6 ",
+            "Zero author quizzes is fine",
+            "Anti-patterns",
+            "Show card",
+            "only the facts worth testing, at most 4",
+            "check_quizzes",
+            "preview_quizzes",
+            "review_quizzes",
         ] {
             assert!(CARD_SCHEMA_DOC.contains(needle), "missing {needle}");
         }

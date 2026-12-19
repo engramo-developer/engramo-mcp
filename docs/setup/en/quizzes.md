@@ -146,4 +146,18 @@ English on the right, no side repeated. Show me the sets before you save.
 
 Tools: `list_cards` → `update_card`.
 
+## Review and improve your quizzes
+
+Quizzes you wrote earlier (or an AI wrote for you) are not always good. Ask the assistant to look at them as a learner would: it shows each quiz with the right answers marked, flags the weak ones and, only after you say yes, rewrites or deletes them. Nothing changes without your approval.
+
+```text
+Review the quizzes of my deck "Spanish verbs" and tell me which are useless.
+```
+
+```text
+Show me the quizzes of this card.
+```
+
+Tools: `preview_quizzes`, `check_quizzes` → `update_card`. The `review_quizzes` prompt runs the whole review.
+
 [Back to the setup guides](README.md)

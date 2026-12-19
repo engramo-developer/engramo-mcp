@@ -656,6 +656,12 @@ pub struct CardContent {
     )]
     #[schemars(skip)]
     pub youtube_status: Option<String>,
+    /// Read-only here: the side's text-to-speech setting (a speaker rule), kept as raw JSON so
+    /// it round-trips. Only its presence matters to the quiz preview (a side with `tts` is
+    /// playable without a stored audio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub tts: Option<serde_json::Value>,
 }
 
 const YOUTUBE_WITH_VISUAL: &str = "a side with a youtube clip cannot also have visualId/visualType";
@@ -686,6 +692,7 @@ impl CardContent {
             visual_type: None,
             youtube: None,
             youtube_status: None,
+            tts: None,
         }
     }
 }
@@ -830,6 +837,8 @@ pub const QUIZ_TYPES: [&str; 7] = [
 ];
 /// Default per-card limits (the API's plan limits `max_quizzes_per_card` / `max_quiz_bytes_per_card`).
 pub const QUIZ_MAX_PER_CARD: usize = 10;
+/// Safety bound on quizzes rendered/analysed per card (DoS guard), well above any plan limit.
+pub const QUIZ_RENDER_MAX: usize = 50;
 pub const QUIZ_MAX_BYTES_PER_CARD: usize = 64 * 1024;
 /// Options of a `single_choice` (exactly one correct) or `multi_choice` (at least one).
 pub const QUIZ_OPTIONS_MIN: usize = 2;
@@ -842,6 +851,8 @@ pub const QUIZ_TYPED_ANSWER_MAX_CHARS: usize = 200;
 pub const QUIZ_ORDER_ITEMS_MIN: usize = 2;
 pub const QUIZ_ORDER_ITEMS_MAX: usize = 12;
 pub const QUIZ_ORDER_DECOYS_MAX: usize = 4;
+/// Decoys of a `cloze`: extra wrong tiles of the level-1 word bank.
+pub const QUIZ_CLOZE_DECOYS_MAX: usize = 6;
 /// Pairs of a `match`.
 pub const QUIZ_MATCH_PAIRS_MIN: usize = 2;
 pub const QUIZ_MATCH_PAIRS_MAX: usize = 6;
@@ -870,6 +881,24 @@ pub enum QuizType {
     TrueFalse,
     Cloze,
     Match,
+}
+
+/// Which side's audio an author quiz plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuizAudio {
+    Face,
+    Back,
+}
+
+/// Reads `audio` leniently: a missing, null or unknown value is `None`, so a card with a
+/// quiz audio this build does not know still reads (the write path is checked by the API).
+fn lenient_quiz_audio<'de, D>(d: D) -> Result<Option<QuizAudio>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// One option of a `single_choice` or `multi_choice` quiz.
@@ -937,9 +966,20 @@ pub struct AuthorQuiz {
     /// `order` only: 2 to 12 items in the right order (repeats allowed), one line each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<String>>,
-    /// `order` only: 0 to 4 extra wrong items, never equal to an item.
+    /// `order` and `cloze` only: extra wrong tiles, one line each, distinct. `order`: 0 to 4,
+    /// never equal to an item. `cloze`: 0 to 6, never equal to a gap answer (case-insensitive);
+    /// shown only in the level-1 word bank.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoys: Option<Vec<String>>,
+    /// Plays the card's face or back audio (what that side's speaker plays) once when the quiz
+    /// opens and from a play button. The prompt never shows the face, so with `audio: face` the
+    /// learner HEARS the face — don't also write the face text in the prompt.
+    #[serde(
+        default,
+        deserialize_with = "lenient_quiz_audio",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub audio: Option<QuizAudio>,
     /// `true_false` only: whether the statement in `prompt` is true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<bool>,
@@ -982,6 +1022,61 @@ fn count_cloze_gaps(prompt: &str) -> usize {
                     .is_ok_and(|n| (QUIZ_CLOZE_NUMBER_MIN..=QUIZ_CLOZE_NUMBER_MAX).contains(&n))
         })
         .count()
+}
+
+/// One `{{cN::answer}}` / `{{cN::answer::hint}}` gap of a `cloze` prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Gap {
+    pub start: usize,
+    pub end: usize,
+    pub answer: String,
+    pub hint: Option<String>,
+}
+
+/// Parses the gaps of a `cloze` prompt; an unclosed gap ends the scan. The single parser of the
+/// gap grammar, shared by `check_quizzes` and the `quiz_preview` tells and renderer.
+pub(crate) fn parse_cloze_gaps(prompt: &str) -> Vec<Gap> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = prompt[from..].find("{{c") {
+        let start = from + rel;
+        let rest = &prompt[start + 3..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let n_ok = rest[..digits]
+            .parse::<u32>()
+            .is_ok_and(|n| (QUIZ_CLOZE_NUMBER_MIN..=QUIZ_CLOZE_NUMBER_MAX).contains(&n));
+        let Some(body) = rest[digits..].strip_prefix("::").filter(|_| n_ok) else {
+            from = start + 3;
+            continue;
+        };
+        let Some(close) = body.find("}}") else {
+            break;
+        };
+        let inner = &body[..close];
+        let mut parts = inner.splitn(2, "::");
+        let answer = parts.next().unwrap_or("").trim().to_string();
+        let hint = parts
+            .next()
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty());
+        let end = start + 3 + digits + 2 + close + 2;
+        out.push(Gap {
+            start,
+            end,
+            answer,
+            hint,
+        });
+        from = end;
+    }
+    out
+}
+
+/// The lowercased answers of the gaps of a `cloze` prompt.
+fn cloze_gap_answers(prompt: &str) -> Vec<String> {
+    parse_cloze_gaps(prompt)
+        .into_iter()
+        .map(|g| g.answer.to_lowercase())
+        .collect()
 }
 
 /// Cheap client-side guard for a card's author quizzes (the API stays authoritative): per-type
@@ -1033,8 +1128,8 @@ pub fn check_quizzes(quizzes: &[AuthorQuiz]) -> Result<(), String> {
         if q.case_sensitive.is_some() && !is_typed {
             return Err(at("caseSensitive", "typed_answer only"));
         }
-        if q.decoys.is_some() && !is_order {
-            return Err(at("decoys", "order only"));
+        if q.decoys.is_some() && !is_order && q.quiz_type != QuizType::Cloze {
+            return Err(at("decoys", "order and cloze only"));
         }
         if q.quiz_type == QuizType::Cloze {
             let gaps = count_cloze_gaps(&q.prompt);
@@ -1116,17 +1211,32 @@ pub fn check_quizzes(quizzes: &[AuthorQuiz]) -> Result<(), String> {
             }
         }
         if let Some(decoys) = &q.decoys {
-            if decoys.len() > QUIZ_ORDER_DECOYS_MAX {
-                return Err(at(
-                    "decoys",
-                    &format!("at most {QUIZ_ORDER_DECOYS_MAX} decoys"),
-                ));
+            let max = if is_order {
+                QUIZ_ORDER_DECOYS_MAX
+            } else {
+                QUIZ_CLOZE_DECOYS_MAX
+            };
+            if decoys.len() > max {
+                return Err(at("decoys", &format!("at most {max} decoys")));
             }
             if decoys.iter().any(|a| a.len() > QUIZ_LINE_MAX_BYTES) {
                 return Err(at(
                     "decoys",
                     &format!("a decoy is over {QUIZ_LINE_MAX_BYTES} bytes"),
                 ));
+            }
+            if !is_order {
+                let mut seen = std::collections::HashSet::new();
+                if !decoys.iter().all(|d| seen.insert(d.trim().to_lowercase())) {
+                    return Err(at("decoys", "decoys must be distinct"));
+                }
+                let answers = cloze_gap_answers(&q.prompt);
+                if decoys
+                    .iter()
+                    .any(|d| answers.contains(&d.trim().to_lowercase()))
+                {
+                    return Err(at("decoys", "a decoy must differ from every gap answer"));
+                }
             }
         }
     }
@@ -2100,6 +2210,7 @@ mod tests {
                 visual_type: None,
                 youtube: None,
                 youtube_status: None,
+                tts: None,
             },
             back: CardContent::plain("Every value has one owner."),
             order_number: Some(1),
@@ -2980,6 +3091,76 @@ mod tests {
         assert!(check_quizzes(&too_many).is_err());
         let ten = "{{c1::a}} ".repeat(10);
         assert!(check_quizzes(&q(serde_json::json!({"type": "cloze", "prompt": ten}))).is_ok());
+    }
+
+    #[test]
+    fn test_check_quizzes_cloze_decoys_and_order_limit() {
+        let q =
+            |v: serde_json::Value| -> Vec<AuthorQuiz> { vec![serde_json::from_value(v).unwrap()] };
+        let cloze = |decoys: serde_json::Value| {
+            q(serde_json::json!({"type": "cloze",
+                "prompt": "A {{c1::Perro::animal}} y un {{c2::gato}}.", "decoys": decoys}))
+        };
+        assert!(check_quizzes(&cloze(serde_json::json!(["a", "b", "c", "d", "e", "f"]))).is_ok());
+        assert!(check_quizzes(&cloze(serde_json::json!([]))).is_ok());
+        let e = check_quizzes(&cloze(serde_json::json!([
+            "a", "b", "c", "d", "e", "f", "g"
+        ])))
+        .unwrap_err();
+        assert!(e.contains("at most 6 decoys"), "{e}");
+        let e = check_quizzes(&cloze(serde_json::json!(["a", "A"]))).unwrap_err();
+        assert!(e.contains("distinct"), "{e}");
+        let e = check_quizzes(&cloze(serde_json::json!(["x", "PERRO"]))).unwrap_err();
+        assert!(e.contains("differ from every gap answer"), "{e}");
+        let e = check_quizzes(&cloze(serde_json::json!([
+            "x".repeat(QUIZ_LINE_MAX_BYTES + 1)
+        ])))
+        .unwrap_err();
+        assert!(e.contains("over"), "{e}");
+        let on_single = q(serde_json::json!({"type": "typed_answer", "prompt": "p",
+            "answers": ["a"], "decoys": ["x"]}));
+        assert!(
+            check_quizzes(&on_single)
+                .unwrap_err()
+                .contains("order and cloze only")
+        );
+        let order5 = q(serde_json::json!({"type": "order", "prompt": "p",
+            "items": ["a", "b"], "decoys": ["1", "2", "3", "4", "5"]}));
+        assert!(
+            check_quizzes(&order5)
+                .unwrap_err()
+                .contains("at most 4 decoys")
+        );
+    }
+
+    #[test]
+    fn test_author_quiz_audio_serde_and_lenient_read() {
+        let base = |extra: serde_json::Value| {
+            let mut v =
+                serde_json::json!({"type": "typed_answer", "prompt": "p", "answers": ["a"]});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            v
+        };
+        let none: AuthorQuiz = serde_json::from_value(base(serde_json::json!({}))).unwrap();
+        assert_eq!(none.audio, None);
+        assert!(serde_json::to_value(&none).unwrap().get("audio").is_none());
+        for (wire, want) in [("face", QuizAudio::Face), ("back", QuizAudio::Back)] {
+            let wire_json = base(serde_json::json!({"audio": wire}));
+            let q: AuthorQuiz = serde_json::from_value(wire_json.clone()).unwrap();
+            assert_eq!(q.audio, Some(want));
+            assert_eq!(serde_json::to_value(&q).unwrap(), wire_json);
+        }
+        // Unknown or null audio does not drop the quiz when reading.
+        let q: AuthorQuiz =
+            serde_json::from_value(base(serde_json::json!({"audio": "both"}))).unwrap();
+        assert_eq!(q.audio, None);
+        let q: AuthorQuiz =
+            serde_json::from_value(base(serde_json::json!({"audio": null}))).unwrap();
+        assert_eq!(q.audio, None);
+        let (quizzes, skipped) = parse_quizzes_lenient(vec![base(serde_json::json!({"audio": 7}))]);
+        assert_eq!((quizzes.len(), skipped), (1, 0));
     }
 
     #[test]

@@ -62,7 +62,8 @@ pub struct UpdateCardParams {
         one without an id. A quiz copies the card's face or back into its prompt and options, so \
         when you change a face or back, rewrite that card's quizzes in the same call. Prompt = a \
         short instruction in the learner's language (the catalog's back language), then the \
-        material on its own line in bold. See `engramo://card-schema`."
+        material on its own line in bold. The learner never sees the card face during a quiz: keep prompts \
+self-contained; `decoys` work on order and cloze; `audio` (face|back) plays a side. See `engramo://card-schema`."
     )]
     pub quizzes: Option<Vec<AuthorQuiz>>,
     #[schemars(
