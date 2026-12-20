@@ -31,12 +31,15 @@ Parse `$ARGUMENTS` before doing anything else:
   If that is empty, stop with: `nothing to review — no Rust changes vs <BASE_REF>; pass a path, e.g. /review src/http_auth.rs`.
   Otherwise say which files were selected before spawning anything.
 
-`MAX_ITERATIONS` bounds how many times `@code-implementator` may run. The reviewer pass always runs once at the start
-and once at the end (regression check); neither counts toward `MAX_ITERATIONS`.
+`MAX_ITERATIONS` bounds how many times `@code-implementator` may run. Reviewer passes never count toward it: one runs at
+the start, and a regression review runs after the fixes. When the regression review finds problems the fixes caused
+and the budget is not used up, the loop goes back to the implementator (Step 3) — so `--iterations N` really allows up
+to N fix→review rounds in one run, without `--continue`.
 
 Examples:
 
-- `/review` → changed `.rs` files vs `main`; 1 reviewer pass, up to 2 implementator passes, 1 final reviewer pass
+- `/review` → changed `.rs` files vs `main`; 1 reviewer pass, then fix → regression review rounds until clean or 2
+  implementator passes are used
 - `/review src/http_auth.rs` → that file only, same counting
 - `/review src/tools/ --iterations 1` → one module, at most 1 implementator pass
 - `/review --continue` → resume from the last cache, same counting
@@ -184,12 +187,12 @@ That line is returned only **after** the full gate (`fmt → clippy --all-target
 arrival means the whole crate compiles and every test is green. This repo is a single crate — there is no scoped
 verification and nothing is owed to CI beyond what already ran.
 
+Increment `IMPL_ITER` first — the pass ran, whatever the branch below — then:
+
 - `TESTS` is a number lower than `TEST_COUNT` → stop, outcome = `stuck`, and report `test count dropped <TEST_COUNT> → <TESTS>`
   (a fix deleted, renamed away, or `#[ignore]`d tests). Otherwise set `TEST_COUNT = TESTS`.
 - REMAINING > 0 and FIXED == 0 → stop, outcome = `stuck`.
 - REMAINING == 0 → go to Step 3.
-
-Increment `IMPL_ITER`.
 
 **2b.** If `IMPL_ITER < MAX_ITERATIONS` and REMAINING > 0, run a reviewer pass with
 `feedback_path=<CACHE_DIR>/iter-<IMPL_ITER>.md` and `iteration=<IMPL_ITER + 1>`.
@@ -198,12 +201,17 @@ Increment `IMPL_ITER`.
 
 If `IMPL_ITER == MAX_ITERATIONS` with REMAINING > 0 → stop, outcome = `residual-blocked`.
 
-### Step 3 — Final regression review (runs unless the loop ended `stuck`)
+### Step 3 — Regression review (runs unless the loop ended `stuck`)
 
 Run a reviewer pass with `feedback_path=<CACHE_DIR>/final.md` and `iteration=final` (coverage skipped).
 
 - TOTAL == 0 → outcome = `clean`.
-- Otherwise → outcome = `residual-blocked` (the fixes introduced new findings).
+- TOTAL > 0 and `IMPL_ITER < MAX_ITERATIONS` → the fixes introduced new findings and budget is left: **do not stop.**
+  `mv <CACHE_DIR>/final.md <CACHE_DIR>/iter-<IMPL_ITER>.md` and go back to **Step 2a** on that file. The next
+  regression review then gets this file as `previous_feedback` (it is now the last `iter-*.md`), so it flags only
+  what the new fixes broke. Coverage stays skipped on these rounds, which keeps the loop converging.
+- TOTAL > 0 and `IMPL_ITER >= MAX_ITERATIONS` → outcome = `residual-blocked` (budget used up; `final.md` stays as the
+  queue for `--continue`).
 
 **Docs-only residuals bypass `MAX_ITERATIONS`.** If every unchecked finding in `final.md` is documentation-only —
 the fix touches only `///`/`//` comments or Markdown, with **no code change at all** (no identifiers, logic, tests,
@@ -254,5 +262,7 @@ Nothing is committed — all fixes are left in the working tree for the user to 
 - .claude/.review-cache/iter-0.md
 - .claude/.review-cache/final.md
 ```
+
+Add one `Regression` reviewer row and one implementator row per round where Step 3 went back to the implementator.
 
 List every still-`[ ]` finding (ID, severity, one line) under the table so the user doesn't have to open the files.
