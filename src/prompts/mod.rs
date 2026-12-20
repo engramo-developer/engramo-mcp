@@ -438,7 +438,8 @@ fn add_quizzes(catalog_id: &str) -> GetPromptResult {
                 null). Each card shows its stored `quizzes`, if any, with their `id`s.\n\
              2. Work card by card, in batches the user can follow (e.g. 10 cards, then show what \
                 you wrote and ask before continuing). For each card, write its quizzes as below.\n\
-             3. Call `check_quizzes` on the draft quizzes, fix every E line and tell, then save with \
+             3. Call `check_quizzes` with the card's `card_id` (or `same_language`: false for a language \
+                deck, true when face and back share a language) on the draft quizzes, fix every E line and tell, then save with \
                 `update_card`: send `quizzes` together with the card's `catalog_ids` \
                 (from `catalogs[].id`), `order_number` and `version`. `quizzes` REPLACES the card's \
                 whole list, so send the quizzes the card already has (each with its `id`) plus the \
@@ -1106,6 +1107,7 @@ mod tests {
         let t = add_quizzes_text(&[]);
         assert!(t.contains("check_quizzes"), "{t}");
         assert!(t.contains("at most 4"), "{t}");
+        assert!(t.contains("same_language"), "{t}");
         assert!(!t.contains("2-4 quizzes"), "{t}");
         let params = GetPromptRequestParams::new(PROMPT_CREATE_FLASHCARD);
         let ContentBlock::Text(TextContent { text, .. }) =
