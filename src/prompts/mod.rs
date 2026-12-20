@@ -515,7 +515,10 @@ fn review_quizzes(card_id: Option<&str>, catalog_id: Option<&str>) -> GetPromptR
              1. Call `preview_quizzes`. For a catalog, page through it with the returned `cursor` \
                 until it is `none`.\n\
              2. For each quiz answer R1-R6 (see \"Author quizzes\" in `engramo://card-schema`) in \
-                one line each, using the tells as hints, then decide keep / rewrite / delete.\n\
+                one line each, using the tells as hints, then decide keep / rewrite / delete. \
+                Also check, in whatever language the quiz is in, that no `order` or `cloze` prompt \
+                mentions decoys or their count (they show only on some levels): rewrite any that \
+                does.\n\
              3. Show the user a compact table: card, quiz #, what it tests, verdict \
                 (keep/rewrite/delete), why. Under it, the FULL rewritten quizzes.\n\
              4. Call `check_quizzes` on every rewrite; fix each E line and each tell, or say why a \
@@ -1086,6 +1089,7 @@ mod tests {
             "approve",
             "WHOLE list",
             "Zero quizzes",
+            "mentions decoys",
         ] {
             assert!(text.contains(needle), "missing {needle}: {text}");
         }

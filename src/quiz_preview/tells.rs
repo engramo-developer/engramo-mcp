@@ -25,52 +25,6 @@ const DEICTIC_ES: &[&str] = &["esta frase", "esta línea", "esta palabra", "arri
 const DEICTIC_UK: &[&str] = &["ця фраза", "цей рядок", "це слово", "цю фразу", "вище"];
 const DEICTIC_RU: &[&str] = &["эта фраза", "эту фразу", "эта строка", "это слово", "выше"];
 
-/// Words that tell the learner about decoys in any prompt (T11). Matched as whole words.
-const DECOY_WORDS: &[&str] = &[
-    "decoy",
-    "decoys",
-    "distractor",
-    "distractors",
-    "discard",
-    "superfluous",
-    "señuelo",
-    "señuelos",
-    "distractores",
-    "відкинь",
-    "відкиньте",
-    "отбрось",
-    "отбросьте",
-];
-
-/// Everyday words that only count as a decoy mention when the quiz actually has decoys
-/// ("an extra fee" is a normal prompt otherwise). Matched as whole words.
-const AMBIGUOUS_DECOY_WORDS: &[&str] = &[
-    "extra",
-    "extras",
-    "sobra",
-    "sobran",
-    "sobrante",
-    "sobrantes",
-    "descarta",
-    "descarte",
-    "зайві",
-    "зайвий",
-    "зайве",
-    "зайва",
-    "зайву",
-    "зайвого",
-    "зайвими",
-    "зайвих",
-    "лишние",
-    "лишний",
-    "лишнее",
-    "лишняя",
-    "лишнюю",
-    "лишнего",
-    "лишними",
-    "лишних",
-];
-
 const MIN_ANSWER_CHARS: usize = 3;
 const STALE_MAX_CHARS: usize = 120;
 /// T6 on `order`: words this long count as keywords, compared by their first `STEM_CHARS`
@@ -157,22 +111,6 @@ fn words_only(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
-}
-
-/// The prompt without its `**bold**` material and code fences: the instruction part only.
-fn instruction_text(prompt: &str) -> String {
-    let mut s = String::new();
-    for (k, part) in prompt.split("```").enumerate() {
-        if k % 2 == 0 {
-            for (j, seg) in part.split("**").enumerate() {
-                if j % 2 == 0 {
-                    s.push_str(seg);
-                    s.push(' ');
-                }
-            }
-        }
-    }
-    s
 }
 
 fn t1(i: usize, q: &AuthorQuiz, out: &mut Vec<Tell>) {
@@ -457,34 +395,7 @@ fn t10(i: usize, q: &AuthorQuiz, out: &mut Vec<Tell>) {
     }
 }
 
-fn t11(i: usize, q: &AuthorQuiz, out: &mut Vec<Tell>) {
-    let text = match q.quiz_type {
-        QuizType::Order => instruction_text(&q.prompt),
-        QuizType::Cloze => instruction_text(&strip_gaps(&q.prompt)),
-        _ => return,
-    }
-    .to_lowercase();
-    let has_decoys = q.decoys.as_ref().is_some_and(|d| !d.is_empty());
-    let ambiguous = AMBIGUOUS_DECOY_WORDS.iter().filter(|_| has_decoys);
-    if let Some(w) = DECOY_WORDS
-        .iter()
-        .chain(ambiguous)
-        .find(|w| contains_word(&text, w))
-    {
-        let when = if q.quiz_type == QuizType::Order {
-            "order decoys appear only at level 3"
-        } else {
-            "cloze decoys appear only in the level-1 word bank"
-        };
-        out.push(tell(
-            "T11",
-            Some(i),
-            format!("the prompt mentions decoys (\"{w}\") but {when}; never mention decoys or their count in the prompt"),
-        ));
-    }
-}
-
-fn t12(i: usize, q: &AuthorQuiz, ctx: &CardCtx, out: &mut Vec<Tell>) {
+fn t11(i: usize, q: &AuthorQuiz, ctx: &CardCtx, out: &mut Vec<Tell>) {
     let items = q.items.as_deref().unwrap_or_default();
     let face = words_only(&ctx.face);
     if q.quiz_type != QuizType::Order || items.len() < 2 || face.is_empty() {
@@ -493,19 +404,20 @@ fn t12(i: usize, q: &AuthorQuiz, ctx: &CardCtx, out: &mut Vec<Tell>) {
     if words_only(&items.join(" ")) != face {
         return;
     }
-    if q.audio == Some(QuizAudio::Face) {
-        out.push(tell(
-            "T12",
-            Some(i),
-            "the items are the face cut into chunks and audio: face reads them aloud in order; listening alone solves it",
-        ));
-    } else if ctx.same_language == Some(true) {
-        out.push(tell(
-            "T12",
-            Some(i),
-            "the items are the face cut into chunks and face and back look like the same language: on a non-language deck this tests word order, not the steps; order real steps or ideas (keep it only on a language deck)",
-        ));
-    }
+    let message = if q.audio == Some(QuizAudio::Face) {
+        "the items are the face cut into chunks and audio: face reads them aloud in order; listening alone solves it"
+    } else {
+        match ctx.same_language {
+            Some(true) => {
+                "the items are the face cut into chunks on a deck whose face and back are in the same language: this tests word order, not what the card teaches; order real steps or ideas"
+            }
+            Some(false) => return,
+            None => {
+                "the items are the face cut into chunks: fine on a language deck (rebuild the sentence); on a knowledge deck order real steps or ideas instead"
+            }
+        }
+    };
+    out.push(tell("T11", Some(i), message));
 }
 
 /// Runs every mechanical check over a card's quizzes.
@@ -523,8 +435,7 @@ pub fn tells(ctx: &CardCtx, quizzes: &[AuthorQuiz]) -> Vec<Tell> {
         t8(i, q, &mut out);
         t9(i, q, ctx, &mut out);
         t10(i, q, &mut out);
-        t11(i, q, &mut out);
-        t12(i, q, ctx, &mut out);
+        t11(i, q, ctx, &mut out);
     }
     // T4: two quizzes testing the same right answers.
     let sets: Vec<HashSet<String>> = quizzes.iter().map(right_answers).collect();
