@@ -12,19 +12,6 @@ pub struct Tell {
     pub message: String,
 }
 
-const DEICTIC_EN: &[&str] = &[
-    "this phrase",
-    "this sentence",
-    "this line",
-    "this word",
-    "this card",
-    "above",
-    "shown",
-];
-const DEICTIC_ES: &[&str] = &["esta frase", "esta línea", "esta palabra", "arriba"];
-const DEICTIC_UK: &[&str] = &["ця фраза", "цей рядок", "це слово", "цю фразу", "вище"];
-const DEICTIC_RU: &[&str] = &["эта фраза", "эту фразу", "эта строка", "это слово", "выше"];
-
 const MIN_ANSWER_CHARS: usize = 3;
 const STALE_MAX_CHARS: usize = 120;
 /// T6 on `order`: words this long count as keywords, compared by their first `STEM_CHARS`
@@ -322,28 +309,6 @@ fn t7(i: usize, q: &AuthorQuiz, out: &mut Vec<Tell>) {
     }
 }
 
-fn has_bold_or_code(p: &str) -> bool {
-    p.matches("**").count() >= 2 || p.contains("```")
-}
-
-fn t8(i: usize, q: &AuthorQuiz, out: &mut Vec<Tell>) {
-    if has_bold_or_code(&q.prompt) {
-        return;
-    }
-    let p = q.prompt.to_lowercase();
-    let hit = [DEICTIC_EN, DEICTIC_ES, DEICTIC_UK, DEICTIC_RU]
-        .iter()
-        .flat_map(|l| l.iter())
-        .find(|w| contains_word(&p, w));
-    if let Some(w) = hit {
-        out.push(tell(
-            "T8",
-            Some(i),
-            format!("the prompt says \"{w}\" but the learner never sees the card; put the material in the prompt (or use audio)"),
-        ));
-    }
-}
-
 fn t9(i: usize, q: &AuthorQuiz, ctx: &CardCtx, out: &mut Vec<Tell>) {
     let Some(a) = q.audio else { return };
     let (side, has) = match a {
@@ -420,7 +385,8 @@ fn t11(i: usize, q: &AuthorQuiz, ctx: &CardCtx, out: &mut Vec<Tell>) {
     out.push(tell("T11", Some(i), message));
 }
 
-/// Runs every mechanical check over a card's quizzes.
+/// Runs every mechanical check over a card's quizzes. T8 (deictic prompt) was retired: spotting it needs
+/// language understanding, so rubric R6 covers it; its code is not reused.
 pub fn tells(ctx: &CardCtx, quizzes: &[AuthorQuiz]) -> Vec<Tell> {
     // Bounded work (T4 is quadratic): work is capped at `QUIZ_RENDER_MAX` quizzes per card.
     let quizzes = &quizzes[..quizzes.len().min(QUIZ_RENDER_MAX)];
@@ -432,7 +398,6 @@ pub fn tells(ctx: &CardCtx, quizzes: &[AuthorQuiz]) -> Vec<Tell> {
         t5(i, q, &mut out);
         t6(i, q, ctx, &mut out);
         t7(i, q, &mut out);
-        t8(i, q, &mut out);
         t9(i, q, ctx, &mut out);
         t10(i, q, &mut out);
         t11(i, q, ctx, &mut out);

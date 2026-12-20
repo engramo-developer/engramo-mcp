@@ -415,26 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn t8_hit_and_miss() {
-        for p in [
-            "What does this phrase mean?",
-            "Что значит эта фраза?",
-            "Що означає ця фраза?",
-            "Qué significa esta frase",
-            "See the text above",
-        ] {
-            let hit = q(json!({"type":"true_false","prompt":p,"answer":true}));
-            assert!(has(&tells(&ctx(), &[hit]), "T8"), "{p}");
-        }
-        let bold = q(
-            json!({"type":"true_false","prompt":"Does **tengo hambre** in this phrase mean hungry?","answer":true}),
-        );
-        assert!(!has(&tells(&ctx(), &[bold]), "T8"));
-        let miss = q(json!({"type":"true_false","prompt":"Is the sky blue?","answer":true}));
-        assert!(!has(&tells(&ctx(), &[miss]), "T8"));
-    }
-
-    #[test]
     fn t9_hit_and_miss() {
         let empty = CardCtx {
             face: "  ".into(),
