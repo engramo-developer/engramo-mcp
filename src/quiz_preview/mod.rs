@@ -18,6 +18,9 @@ pub struct CardCtx {
     pub back: String,
     pub face_has_audio: bool,
     pub back_has_audio: bool,
+    /// Whether face and back are written in the same language (from the catalog's front/back
+    /// languages). `None` when unknown: language-specific tells then stay silent.
+    pub same_language: Option<bool>,
 }
 
 impl CardCtx {
@@ -28,6 +31,7 @@ impl CardCtx {
             back: card.back.text.clone(),
             face_has_audio: card.face.audio_id.is_some() || card.face.tts.is_some(),
             back_has_audio: card.back.audio_id.is_some() || card.back.tts.is_some(),
+            same_language: None,
         }
     }
 }
@@ -190,6 +194,7 @@ mod tests {
             back: "Interrupting the customer".into(),
             face_has_audio: true,
             back_has_audio: false,
+            same_language: None,
         }
     }
 
@@ -626,6 +631,105 @@ mod tests {
         );
     }
 
+    fn uk_ctx() -> CardCtx {
+        CardCtx {
+            face: "Як працювати із запереченням клієнта щодо ціни?".into(),
+            back: "Вислухати, уточнити причину, аргументувати цінність, запропонувати рішення"
+                .into(),
+            face_has_audio: true,
+            back_has_audio: false,
+            same_language: Some(true),
+        }
+    }
+
+    #[test]
+    fn t6_order_compares_keywords_not_whole_sides() {
+        let paraphrased = q(json!({"type":"order",
+            "prompt":"Розташуйте кроки роботи із запереченням від першого до останнього",
+            "items":["Вислухати клієнта","Уточнити причину","Показати цінність","Запропонувати рішення"]}));
+        assert!(!has(&tells(&uk_ctx(), &[paraphrased]), "T6"));
+        let stale = q(json!({"type":"order","prompt":"Put the steps in order",
+            "items":["Boil water","Add pasta","Drain"]}));
+        assert!(has(&tells(&uk_ctx(), &[stale]), "T6"));
+        let one_shared = q(json!({"type":"order","prompt":"Order the steps",
+            "items":["Interrupt","Something else"]}));
+        assert!(has(&tells(&ctx(), &[one_shared]), "T6"));
+    }
+
+    #[test]
+    fn t11_decoy_mention_in_order_and_cloze_prompts() {
+        for p in [
+            "Arrange the 4 steps in order (discard 3 extras)",
+            "Розташуйте кроки, відкиньте зайві",
+            "Расставьте шаги, лишние уберите",
+        ] {
+            let o = q(json!({"type":"order","prompt":p,"items":["a","b"],"decoys":["c"]}));
+            assert!(has(&tells(&ctx(), &[o]), "T11"), "{p}");
+        }
+        let cloze = q(json!({"type":"cloze",
+            "prompt":"Fill the gaps; some tiles are decoys: a {{c1::loses}} b",
+            "decoys":["wins","adds","cuts"]}));
+        let t = tells(&ctx(), &[cloze]);
+        assert!(
+            t.iter()
+                .any(|t| t.code == "T11" && t.message.contains("level-1 word bank")),
+            "{t:?}"
+        );
+        let clean = q(
+            json!({"type":"order","prompt":"From first to last\n\n**extra charge, then refund**",
+            "items":["a","b"]}),
+        );
+        assert!(!has(&tells(&ctx(), &[clean]), "T11"));
+        let sc_extra = sc("Is the extra fee allowed?", &[("Yes", true), ("No", false)]);
+        assert!(!has(&tells(&ctx(), &[sc_extra]), "T11"));
+    }
+
+    #[test]
+    fn t12_sentence_slicing() {
+        let sliced = |audio: Option<QuizAudio>| {
+            let mut o = q(json!({"type":"order","prompt":"Складіть речення",
+                "items":["Як працювати…","із запереченням,","клієнта щодо","ціни"]}));
+            o.audio = audio;
+            o
+        };
+        let t = tells(&uk_ctx(), &[sliced(Some(QuizAudio::Face))]);
+        assert!(
+            t.iter()
+                .any(|t| t.code == "T12" && t.message.contains("listening alone")),
+            "{t:?}"
+        );
+        let t = tells(&uk_ctx(), &[sliced(None)]);
+        assert!(
+            t.iter()
+                .any(|t| t.code == "T12" && t.message.contains("same language")),
+            "{t:?}"
+        );
+        // A language deck (different scripts) slicing the face is the phrase-building quiz.
+        let lang = CardCtx {
+            back: "How to handle a price objection?".into(),
+            same_language: Some(false),
+            ..uk_ctx()
+        };
+        assert!(!has(&tells(&lang, &[sliced(None)]), "T12"));
+        assert!(has(&tells(&lang, &[sliced(Some(QuizAudio::Face))]), "T12"));
+        let steps = q(json!({"type":"order","prompt":"P",
+            "items":["Вислухати","Уточнити","Запропонувати"]}));
+        assert!(!has(&tells(&uk_ctx(), &[steps]), "T12"));
+        // Unknown language relation: stay silent (es/en language cards must not be flagged).
+        let unknown = CardCtx {
+            same_language: None,
+            ..uk_ctx()
+        };
+        assert!(!has(&tells(&unknown, &[sliced(None)]), "T12"));
+        let es_en = q(json!({"type":"order","prompt":"P","items":["Interrumpir","al cliente"]}));
+        assert!(!has(&tells(&ctx(), std::slice::from_ref(&es_en)), "T12"));
+        let es_en_known = CardCtx {
+            same_language: Some(false),
+            ..ctx()
+        };
+        assert!(!has(&tells(&es_en_known, &[es_en]), "T12"));
+    }
+
     #[test]
     fn t6_skips_audio_quiz_and_t7_small_bank() {
         let mut a =
@@ -681,5 +785,99 @@ mod tests {
             out.contains("Note: 5 more quizzes not shown; do not send `quizzes` back"),
             "{out}"
         );
+    }
+
+    fn bare(face: &str, back: &str) -> CardCtx {
+        CardCtx {
+            face: face.into(),
+            back: back.into(),
+            ..CardCtx::default()
+        }
+    }
+
+    #[test]
+    fn t6_order_short_sides_fall_back_to_whole_side_check() {
+        let short = bare("Go on", "Ir ya");
+        let stale = q(json!({"type":"order","prompt":"Order","items":["x","y"]}));
+        assert!(has(&tells(&short, &[stale]), "T6"));
+        let fresh = q(json!({"type":"order","prompt":"Order: go on","items":["Ir","ya"]}));
+        assert!(!has(&tells(&short, &[fresh]), "T6"));
+    }
+
+    #[test]
+    fn t6_order_single_keyword_side_needs_one_shared_stem() {
+        let one = bare("Steps", "");
+        let shares = q(json!({"type":"order","prompt":"Order","items":["Steps","b"]}));
+        assert!(!has(&tells(&one, &[shares]), "T6"));
+        let none = q(json!({"type":"order","prompt":"Arrange","items":["a","b"]}));
+        assert!(has(&tells(&one, &[none]), "T6"));
+    }
+
+    #[test]
+    fn t6_order_ignores_prompt_wording_on_english_cards() {
+        let c = bare(
+            "What is the order of the TCP handshake?",
+            "SYN, SYN-ACK, ACK",
+        );
+        let stale = q(json!({"type":"order",
+            "prompt":"What are the steps to cook pasta? Put them in order",
+            "items":["Boil water","Add pasta","Drain"]}));
+        assert!(has(&tells(&c, &[stale]), "T6"));
+    }
+
+    #[test]
+    fn t11_ignores_gap_answers_and_code_fences() {
+        let gap = q(
+            json!({"type":"cloze","prompt":"Fill the gap: an {{c1::extra}} fee","decoys":["a","b","c"]}),
+        );
+        assert!(!has(&tells(&ctx(), &[gap]), "T11"));
+        let fenced = q(
+            json!({"type":"order","prompt":"Order the lines\n```\nlet extra = 1;\n```","items":["a","b"],"decoys":["c"]}),
+        );
+        assert!(!has(&tells(&ctx(), &[fenced]), "T11"));
+        let outside = q(
+            json!({"type":"order","prompt":"Discard extras\n```\nlet x = 1;\n```","items":["a","b"]}),
+        );
+        assert!(has(&tells(&ctx(), &[outside]), "T11"));
+    }
+
+    #[test]
+    fn t11_ambiguous_words_need_decoys() {
+        let p = "Put the steps for refunding an extra fee in order";
+        let none = q(json!({"type":"order","prompt":p,"items":["a","b"]}));
+        assert!(!has(&tells(&ctx(), &[none]), "T11"));
+        let with = q(json!({"type":"order","prompt":p,"items":["a","b"],"decoys":["c"]}));
+        assert!(has(&tells(&ctx(), &[with]), "T11"));
+        let uk = q(
+            json!({"type":"order","prompt":"Приберіть зайву плитку","items":["a","b"],"decoys":["c"]}),
+        );
+        assert!(has(&tells(&ctx(), &[uk]), "T11"));
+    }
+
+    #[test]
+    fn t11_order_message_and_spanish_words() {
+        let o = q(
+            json!({"type":"order","prompt":"Ordena los pasos; descarta los señuelos","items":["a","b"]}),
+        );
+        let t = tells(&ctx(), &[o]);
+        assert!(
+            t.iter()
+                .any(|t| t.code == "T11" && t.message.contains("only at level 3")),
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn t12_guards_single_item_and_wordless_face() {
+        let one = q(
+            json!({"type":"order","prompt":"P","items":["Як працювати із запереченням клієнта щодо ціни?"]}),
+        );
+        assert!(!has(&tells(&uk_ctx(), &[one]), "T12"));
+        let wordless = CardCtx {
+            face: "…".into(),
+            ..uk_ctx()
+        };
+        let punct = q(json!({"type":"order","prompt":"P","items":["…","!"]}));
+        assert!(!has(&tells(&wordless, &[punct]), "T12"));
     }
 }

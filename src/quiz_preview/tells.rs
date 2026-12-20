@@ -25,8 +25,59 @@ const DEICTIC_ES: &[&str] = &["esta frase", "esta línea", "esta palabra", "arri
 const DEICTIC_UK: &[&str] = &["ця фраза", "цей рядок", "це слово", "цю фразу", "вище"];
 const DEICTIC_RU: &[&str] = &["эта фраза", "эту фразу", "эта строка", "это слово", "выше"];
 
+/// Words that tell the learner about decoys in any prompt (T11). Matched as whole words.
+const DECOY_WORDS: &[&str] = &[
+    "decoy",
+    "decoys",
+    "distractor",
+    "distractors",
+    "discard",
+    "superfluous",
+    "señuelo",
+    "señuelos",
+    "distractores",
+    "відкинь",
+    "відкиньте",
+    "отбрось",
+    "отбросьте",
+];
+
+/// Everyday words that only count as a decoy mention when the quiz actually has decoys
+/// ("an extra fee" is a normal prompt otherwise). Matched as whole words.
+const AMBIGUOUS_DECOY_WORDS: &[&str] = &[
+    "extra",
+    "extras",
+    "sobra",
+    "sobran",
+    "sobrante",
+    "sobrantes",
+    "descarta",
+    "descarte",
+    "зайві",
+    "зайвий",
+    "зайве",
+    "зайва",
+    "зайву",
+    "зайвого",
+    "зайвими",
+    "зайвих",
+    "лишние",
+    "лишний",
+    "лишнее",
+    "лишняя",
+    "лишнюю",
+    "лишнего",
+    "лишними",
+    "лишних",
+];
+
 const MIN_ANSWER_CHARS: usize = 3;
 const STALE_MAX_CHARS: usize = 120;
+/// T6 on `order`: words this long count as keywords, compared by their first `STEM_CHARS`
+/// characters so inflected forms ("клієнт" / "клієнта") still match.
+const KEYWORD_MIN_CHARS: usize = 4;
+const STEM_CHARS: usize = 5;
+const ORDER_SHARED_KEYWORDS: usize = 2;
 
 fn tell(code: &'static str, quiz: Option<usize>, message: impl Into<String>) -> Tell {
     Tell {
@@ -89,6 +140,39 @@ fn text_fields(q: &AuthorQuiz) -> Vec<&str> {
         v.push(&p.right);
     }
     v
+}
+
+/// Stems (first `STEM_CHARS` chars, lowercase) of the words of at least `KEYWORD_MIN_CHARS`.
+fn keyword_stems(s: &str) -> HashSet<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= KEYWORD_MIN_CHARS)
+        .map(|w| w.to_lowercase().chars().take(STEM_CHARS).collect())
+        .collect()
+}
+
+/// Lowercase words only: punctuation, ellipses and spacing dropped.
+fn words_only(s: &str) -> String {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// The prompt without its `**bold**` material and code fences: the instruction part only.
+fn instruction_text(prompt: &str) -> String {
+    let mut s = String::new();
+    for (k, part) in prompt.split("```").enumerate() {
+        if k % 2 == 0 {
+            for (j, seg) in part.split("**").enumerate() {
+                if j % 2 == 0 {
+                    s.push_str(seg);
+                    s.push(' ');
+                }
+            }
+        }
+    }
+    s
 }
 
 fn t1(i: usize, q: &AuthorQuiz, out: &mut Vec<Tell>) {
@@ -217,6 +301,27 @@ fn t6(i: usize, q: &AuthorQuiz, ctx: &CardCtx, out: &mut Vec<Tell>) {
         .into_iter()
         .flatten()
         .collect();
+    if q.quiz_type == QuizType::Order {
+        // Steps are usually paraphrased, so compare keywords, not the whole side (#174).
+        let sides = keyword_stems(&format!("{} {}", ctx.face, ctx.back));
+        if !sides.is_empty() {
+            // Items only: prompt wording ("order", "steps", "what") would count as shared.
+            let quiz: HashSet<String> = q
+                .items
+                .iter()
+                .flatten()
+                .flat_map(|s| keyword_stems(s))
+                .collect();
+            if sides.intersection(&quiz).count() < sides.len().min(ORDER_SHARED_KEYWORDS) {
+                out.push(tell(
+                    "T6",
+                    Some(i),
+                    "the prompt and items share almost no keywords with the face and back; the quiz may be stale after a card edit",
+                ));
+            }
+            return;
+        }
+    }
     if refs.is_empty() {
         return;
     }
@@ -352,6 +457,57 @@ fn t10(i: usize, q: &AuthorQuiz, out: &mut Vec<Tell>) {
     }
 }
 
+fn t11(i: usize, q: &AuthorQuiz, out: &mut Vec<Tell>) {
+    let text = match q.quiz_type {
+        QuizType::Order => instruction_text(&q.prompt),
+        QuizType::Cloze => instruction_text(&strip_gaps(&q.prompt)),
+        _ => return,
+    }
+    .to_lowercase();
+    let has_decoys = q.decoys.as_ref().is_some_and(|d| !d.is_empty());
+    let ambiguous = AMBIGUOUS_DECOY_WORDS.iter().filter(|_| has_decoys);
+    if let Some(w) = DECOY_WORDS
+        .iter()
+        .chain(ambiguous)
+        .find(|w| contains_word(&text, w))
+    {
+        let when = if q.quiz_type == QuizType::Order {
+            "order decoys appear only at level 3"
+        } else {
+            "cloze decoys appear only in the level-1 word bank"
+        };
+        out.push(tell(
+            "T11",
+            Some(i),
+            format!("the prompt mentions decoys (\"{w}\") but {when}; never mention decoys or their count in the prompt"),
+        ));
+    }
+}
+
+fn t12(i: usize, q: &AuthorQuiz, ctx: &CardCtx, out: &mut Vec<Tell>) {
+    let items = q.items.as_deref().unwrap_or_default();
+    let face = words_only(&ctx.face);
+    if q.quiz_type != QuizType::Order || items.len() < 2 || face.is_empty() {
+        return;
+    }
+    if words_only(&items.join(" ")) != face {
+        return;
+    }
+    if q.audio == Some(QuizAudio::Face) {
+        out.push(tell(
+            "T12",
+            Some(i),
+            "the items are the face cut into chunks and audio: face reads them aloud in order; listening alone solves it",
+        ));
+    } else if ctx.same_language == Some(true) {
+        out.push(tell(
+            "T12",
+            Some(i),
+            "the items are the face cut into chunks and face and back look like the same language: on a non-language deck this tests word order, not the steps; order real steps or ideas (keep it only on a language deck)",
+        ));
+    }
+}
+
 /// Runs every mechanical check over a card's quizzes.
 pub fn tells(ctx: &CardCtx, quizzes: &[AuthorQuiz]) -> Vec<Tell> {
     // Bounded work (T4 is quadratic): work is capped at `QUIZ_RENDER_MAX` quizzes per card.
@@ -367,6 +523,8 @@ pub fn tells(ctx: &CardCtx, quizzes: &[AuthorQuiz]) -> Vec<Tell> {
         t8(i, q, &mut out);
         t9(i, q, ctx, &mut out);
         t10(i, q, &mut out);
+        t11(i, q, &mut out);
+        t12(i, q, ctx, &mut out);
     }
     // T4: two quizzes testing the same right answers.
     let sets: Vec<HashSet<String>> = quizzes.iter().map(right_answers).collect();

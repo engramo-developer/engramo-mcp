@@ -394,6 +394,11 @@ Anti-patterns:
   - A hint that names or narrows to the answer (it sits inside the gap, next to the bank).
   - Distractors that differ in length, tone or register from the right answer; jokes, absurd options.
   - Repeating what an automatic quiz (meaning, build the phrase, translate and type) or another quiz asks.
+  - A prompt that mentions decoys or their count (\"discard the 3 extras\"): order decoys appear only at
+    level 3 and cloze decoys only in the level-1 word bank, so on the other levels the prompt is wrong.
+  - On a non-language deck (front and back in the same language), an order quiz that cuts one sentence
+    of the face into chunks: it tests word order, not the steps. Order real steps or ideas. Never put
+    `audio: \"face\"` on an order quiz whose items are the spoken sentence: listening solves it.
 
 Writing rules:
   1. Wrong options use the same language, register, length (within 25 %) and punctuation as the right
@@ -410,7 +415,7 @@ Writing rules:
   5. order: exactly ONE valid order, because the learner is graded against `items` as written. If two
      items can swap and still be right, make one depend on the other, merge them or drop one. The prompt
      states the criterion (\"so it compiles and prints `3`\", \"from first to last\"). Decoys must be wrong
-     in every position.
+     in every position. Never mention decoys in the prompt.
   6. When a card's face or back changes, rewrite its quizzes in the same update_card call: they copy the sides.
   7. Prompt = a short instruction, then the material on its own line in **bold**, so the learner tells
      the task from the content: \"Що означає це речення?\\n\\n**Mi hermano ha escrito...**\". Write the
@@ -1616,5 +1621,12 @@ mod tests {
         ] {
             assert!(CARD_SCHEMA_DOC.contains(needle), "missing {needle}");
         }
+    }
+
+    #[test]
+    fn test_card_schema_forbids_decoy_mentions_and_sentence_slicing() {
+        assert!(CARD_SCHEMA_DOC.contains("Never mention decoys in the prompt"));
+        assert!(CARD_SCHEMA_DOC.contains("cuts one sentence"));
+        assert!(CARD_SCHEMA_DOC.contains("listening solves it"));
     }
 }

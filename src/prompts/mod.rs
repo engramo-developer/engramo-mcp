@@ -481,6 +481,9 @@ fn add_quizzes(catalog_id: &str) -> GetPromptResult {
              Language cards may also get a `cloze` (the sentence with its key word blanked, the \
              short meaning of that word as the hint, at most 60 characters) or a `match` (word - translation) when the card holds enough \
              material.\n\
+             Never mention decoys or their count in a prompt: they show only on some levels. On a \
+             knowledge card an `order` orders real steps or ideas, never one sentence of the face \
+             cut into chunks.\n\
              Keep rule 8 for every type: the prompt is a short instruction in the learner's language \
              (the catalog's back language), then the material on its own line in **bold** (for \
              `cloze` the text with its gaps is the material); the `explanation` is in the \
@@ -1126,5 +1129,12 @@ mod tests {
                 p.name
             );
         }
+    }
+
+    #[test]
+    fn test_add_quizzes_forbids_decoy_mentions_and_sentence_slicing() {
+        let t = add_quizzes_text(&[]);
+        assert!(t.contains("Never mention decoys"), "{t}");
+        assert!(t.contains("never one sentence of the face"), "{t}");
     }
 }
