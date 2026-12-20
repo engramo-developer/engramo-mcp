@@ -438,7 +438,8 @@ fn add_quizzes(catalog_id: &str) -> GetPromptResult {
                 null). Each card shows its stored `quizzes`, if any, with their `id`s.\n\
              2. Work card by card, in batches the user can follow (e.g. 10 cards, then show what \
                 you wrote and ask before continuing). For each card, write its quizzes as below.\n\
-             3. Call `check_quizzes` on the draft quizzes, fix every E line and tell, then save with \
+             3. Call `check_quizzes` with the card's `card_id` (or `same_language`: false for a language \
+                deck, true when face and back share a language) on the draft quizzes, fix every E line and tell, then save with \
                 `update_card`: send `quizzes` together with the card's `catalog_ids` \
                 (from `catalogs[].id`), `order_number` and `version`. `quizzes` REPLACES the card's \
                 whole list, so send the quizzes the card already has (each with its `id`) plus the \
@@ -481,6 +482,9 @@ fn add_quizzes(catalog_id: &str) -> GetPromptResult {
              Language cards may also get a `cloze` (the sentence with its key word blanked, the \
              short meaning of that word as the hint, at most 60 characters) or a `match` (word - translation) when the card holds enough \
              material.\n\
+             Never mention decoys or their count in a prompt: they show only on some levels. On a \
+             knowledge card an `order` orders real steps or ideas, never one sentence of the face \
+             cut into chunks.\n\
              Keep rule 8 for every type: the prompt is a short instruction in the learner's language \
              (the catalog's back language), then the material on its own line in **bold** (for \
              `cloze` the text with its gaps is the material); the `explanation` is in the \
@@ -512,7 +516,10 @@ fn review_quizzes(card_id: Option<&str>, catalog_id: Option<&str>) -> GetPromptR
              1. Call `preview_quizzes`. For a catalog, page through it with the returned `cursor` \
                 until it is `none`.\n\
              2. For each quiz answer R1-R6 (see \"Author quizzes\" in `engramo://card-schema`) in \
-                one line each, using the tells as hints, then decide keep / rewrite / delete.\n\
+                one line each, using the tells as hints, then decide keep / rewrite / delete. \
+                Also check, in whatever language the quiz is in, that no `order` or `cloze` prompt \
+                mentions decoys or their count (they show only on some levels): rewrite any that \
+                does.\n\
              3. Show the user a compact table: card, quiz #, what it tests, verdict \
                 (keep/rewrite/delete), why. Under it, the FULL rewritten quizzes.\n\
              4. Call `check_quizzes` on every rewrite; fix each E line and each tell, or say why a \
@@ -1083,6 +1090,7 @@ mod tests {
             "approve",
             "WHOLE list",
             "Zero quizzes",
+            "mentions decoys",
         ] {
             assert!(text.contains(needle), "missing {needle}: {text}");
         }
@@ -1099,6 +1107,7 @@ mod tests {
         let t = add_quizzes_text(&[]);
         assert!(t.contains("check_quizzes"), "{t}");
         assert!(t.contains("at most 4"), "{t}");
+        assert!(t.contains("same_language"), "{t}");
         assert!(!t.contains("2-4 quizzes"), "{t}");
         let params = GetPromptRequestParams::new(PROMPT_CREATE_FLASHCARD);
         let ContentBlock::Text(TextContent { text, .. }) =
@@ -1126,5 +1135,12 @@ mod tests {
                 p.name
             );
         }
+    }
+
+    #[test]
+    fn test_add_quizzes_forbids_decoy_mentions_and_sentence_slicing() {
+        let t = add_quizzes_text(&[]);
+        assert!(t.contains("Never mention decoys"), "{t}");
+        assert!(t.contains("never one sentence of the face"), "{t}");
     }
 }

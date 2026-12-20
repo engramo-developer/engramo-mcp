@@ -740,7 +740,7 @@ impl EngramoMcpServer {
             version: p.version,
         };
         Ok(match self.client.update_card(card_id, &req).await {
-            Ok(card) => crate::tools::quizzes::card_result(&card),
+            Ok(card) => self.card_write_result(&card).await,
             Err(e) => err_result(e),
         })
     }
@@ -2107,7 +2107,7 @@ impl EngramoMcpServer {
             quizzes: p.quizzes,
         };
         Ok(match self.client.create_card(&req).await {
-            Ok(card) => crate::tools::quizzes::card_result(&card),
+            Ok(card) => self.card_write_result(&card).await,
             Err(e) => err_result(e),
         })
     }
@@ -2327,7 +2327,7 @@ impl EngramoMcpServer {
                 }
             }
         }
-        Ok(crate::tools::quizzes::cards_result(&created_cards))
+        Ok(self.cards_write_result(&created_cards).await)
     }
 }
 
