@@ -60,7 +60,7 @@ CardContent fields:
                           0 <= startMs < endMs; 500 <= endMs - startMs <= 30000 (ms); a side with
                           `youtube` must NOT also have `visualId`. The times must come from real
                           captions (the video's SRT/VTT/transcript) - never invent them.
-                          Catalogs holding a clip count against the `youtube_catalogs_total` quota.
+                          Catalogs holding a clip count toward `catalogs_total` like any catalog.
   youtubeStatus String    RESPONSE-ONLY (\"ok\" | \"unavailable\"), returned with a clip by
                           get_card. Never send it; it is ignored and cleared before any write.
 

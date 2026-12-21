@@ -427,10 +427,9 @@ fn quota_message(
             msg.push_str(match resource_type {
                 "catalogs_total" => " Deleting catalogs you no longer need frees room.",
                 "cards_total" => " Deleting cards you no longer need frees room.",
-                "youtube_catalogs_total" => {
-                    " Only catalogs that hold at least one YouTube clip count: delete a \
-                     YouTube catalog you no longer need, or remove its clips (update_card with \
-                     face/back {\"youtube\": null} on each clip card), to free a slot."
+                "youtube_drafts" => {
+                    " Link drafts reset daily; you can still build a YouTube catalog with \
+                     your own AI through these tools."
                 }
                 "cards_per_catalog" => {
                     " The limit applies to each catalog separately: put further cards in \
@@ -1205,7 +1204,7 @@ mod tests {
     }
 
     #[test]
-    fn test_quota_message_youtube_catalogs_total_hint() {
+    fn test_quota_message_youtube_catalogs_total_falls_back_to_generic() {
         let m = quota(
             "youtube_catalogs_total",
             Some(3),
@@ -1214,10 +1213,28 @@ mod tests {
             None,
             Some("absolute"),
         );
-        assert!(m.contains("YouTube catalogs"), "{m}");
-        assert!(m.contains("at least one YouTube clip"), "{m}");
-        assert!(m.contains("remove its clips"), "{m}");
-        assert!(m.contains("update_card"), "{m}");
+        assert!(
+            m.starts_with("Quota exceeded: youtube_catalogs_total"),
+            "{m}"
+        );
+        assert!(!m.contains("YouTube clip"), "{m}");
+        assert!(m.ends_with(PLAN_CHANGE_HINT), "{m}");
+    }
+
+    #[test]
+    fn test_quota_message_youtube_drafts_hint() {
+        let m = quota(
+            "youtube_drafts",
+            Some(5),
+            Some(5),
+            Some(1),
+            None,
+            Some("daily"),
+        );
+        assert!(m.contains("Link drafts (youtube_drafts)"), "{m}");
+        assert!(m.contains("daily limit reached"), "{m}");
+        assert!(m.contains("Link drafts reset daily"), "{m}");
+        assert!(m.contains("your own AI"), "{m}");
         assert!(m.ends_with(PLAN_CHANGE_HINT), "{m}");
     }
 

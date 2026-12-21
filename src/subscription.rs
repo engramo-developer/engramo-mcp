@@ -17,7 +17,7 @@ pub fn resource_label(resource_type: &str) -> Option<&'static str> {
         "catalogs_total" => "Catalogs",
         "cards_total" => "Cards (total)",
         "cards_per_catalog" => "Cards per catalog",
-        "youtube_catalogs_total" => "YouTube catalogs",
+        "youtube_drafts" => "Link drafts",
         "ai_agent_messages" => "AI chat messages",
         "tts_generations" => "Text-to-speech generations",
         "premium_tts_generations" => "Premium text-to-speech generations",
@@ -438,14 +438,12 @@ mod tests {
             "translation_chunks",
             "shared_catalogs",
             "collaborators_per_catalog",
-            "youtube_catalogs_total",
+            "youtube_drafts",
         ] {
             assert!(resource_label(rt).is_some(), "{rt}");
         }
-        assert_eq!(
-            resource_label("youtube_catalogs_total"),
-            Some("YouTube catalogs")
-        );
+        assert_eq!(resource_label("youtube_drafts"), Some("Link drafts"));
+        assert_eq!(resource_label("youtube_catalogs_total"), None);
         for f in [
             "catalog_share",
             "tts_generate",
