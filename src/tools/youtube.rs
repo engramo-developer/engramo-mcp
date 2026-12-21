@@ -1137,7 +1137,7 @@ mod tests {
                 .and(path("/catalogs/with-cards"))
                 .respond_with(ResponseTemplate::new(402).set_body_json(json!({
                     "error": "quota_exceeded",
-                    "resource_type": "youtube_catalogs_total",
+                    "resource_type": "catalogs_total",
                     "used": 1,
                     "limit": 1
                 })))
@@ -1150,7 +1150,7 @@ mod tests {
             assert!(r.is_error.unwrap_or(false));
             let t = text_of(&r);
             assert!(
-                t.contains("youtube_catalogs_total") && t.starts_with("Quota exceeded"),
+                t.contains("catalogs_total") && t.starts_with("Quota exceeded"),
                 "{t}"
             );
         }
