@@ -104,6 +104,8 @@ struct Unit {
     end_ms: i64,
     text: String,
     cues: Vec<Cue>,
+    /// Words in `text`; set and kept up to date by `merge_short` only.
+    words: usize,
     /// Replaces the TS identity-based `stuck` set (joined units are new, so start unstuck).
     stuck: bool,
 }
@@ -864,6 +866,7 @@ fn to_unit(cues: Vec<Cue>) -> Unit {
             .collect::<Vec<_>>()
             .join(" "),
         cues,
+        words: 0,
         stuck: false,
     }
 }
@@ -961,12 +964,27 @@ fn split_single_cue(cue: &Cue) -> Option<(Cue, Cue)> {
     ))
 }
 
-fn split_cues(unit: &Unit) -> Option<(Unit, Unit)> {
-    let cues = &unit.cues;
-    if cues.len() == 1 {
-        return split_single_cue(&cues[0]).map(|(a, b)| (to_unit(vec![a]), to_unit(vec![b])));
+/// Splits a unit in two, or hands it back when it cannot be split. The cues are moved.
+///
+/// Cues sharing one start time are equally far from the middle; among them the one nearest the
+/// middle index wins, so such a run is halved rather than peeled one cue at a time.
+fn split_cues(mut unit: Unit) -> Result<(Unit, Unit), Unit> {
+    if unit.cues.len() == 1 {
+        return match split_single_cue(&unit.cues[0]) {
+            Some((a, b)) => Ok((to_unit(vec![a]), to_unit(vec![b]))),
+            None => Err(unit),
+        };
     }
+    let cues = &unit.cues;
     let mid = (unit.start_ms + unit.end_ms) as f64 / 2.0;
+    let half = cues.len() / 2;
+    // Is `i` better than `best`, at distance `dist` against `best_dist`?
+    let closer = |i: usize, dist: f64, best: usize, best_dist: f64| {
+        dist < best_dist
+            || (dist == best_dist
+                && cues[i].start_ms == cues[best].start_ms
+                && i.abs_diff(half) < best.abs_diff(half))
+    };
     let mut comma = 0usize;
     let mut comma_dist = f64::INFINITY;
     let mut gap_idx = 0usize;
@@ -977,11 +995,11 @@ fn split_cues(unit: &Unit) -> Option<(Unit, Unit)> {
     for i in 1..cues.len() {
         let (prev, cur) = (&cues[i - 1], &cues[i]);
         let dist = (cur.start_ms as f64 - mid).abs();
-        if dist < nearest_dist {
+        if closer(i, dist, nearest, nearest_dist) {
             nearest_dist = dist;
             nearest = i;
         }
-        if ends_clause(&prev.text) && dist < comma_dist {
+        if ends_clause(&prev.text) && closer(i, dist, comma, comma_dist) {
             comma_dist = dist;
             comma = i;
         }
@@ -994,25 +1012,33 @@ fn split_cues(unit: &Unit) -> Option<(Unit, Unit)> {
     }
     let fallback = if gap_idx > 0 { gap_idx } else { nearest };
     let at = if comma > 0 { comma } else { fallback };
-    Some((to_unit(cues[..at].to_vec()), to_unit(cues[at..].to_vec())))
+    let right = unit.cues.split_off(at);
+    // `split_off` keeps the old capacity on the left; do not let it pile up across splits.
+    unit.cues.shrink_to_fit();
+    Ok((to_unit(unit.cues), to_unit(right)))
 }
 
+/// Splits until every unit fits `max_ms` or cannot be split. Uses a work list, not recursion:
+/// hostile input must not be able to overflow the stack.
 fn split_long(unit: Unit, max_ms: i64) -> Vec<Unit> {
-    if unit.end_ms - unit.start_ms <= max_ms {
-        return vec![unit];
-    }
-    match split_cues(&unit) {
-        None => vec![unit],
-        Some((a, b)) => {
-            let mut out = split_long(a, max_ms);
-            out.extend(split_long(b, max_ms));
-            out
+    let mut out = Vec::new();
+    let mut work = vec![unit];
+    while let Some(unit) = work.pop() {
+        if unit.end_ms - unit.start_ms <= max_ms {
+            out.push(unit);
+            continue;
+        }
+        match split_cues(unit) {
+            // The left half goes on top, which keeps the output in order.
+            Ok((a, b)) => work.extend([b, a]),
+            Err(unit) => out.push(unit),
         }
     }
+    out
 }
 
 fn is_short(u: &Unit) -> bool {
-    u.end_ms - u.start_ms < MIN_CLIP_MS || word_count(&u.text) < MIN_WORDS
+    u.end_ms - u.start_ms < MIN_CLIP_MS || u.words < MIN_WORDS
 }
 
 fn join_units(mut a: Unit, b: Unit) -> Unit {
@@ -1021,6 +1047,7 @@ fn join_units(mut a: Unit, b: Unit) -> Unit {
     a.text.push(' ');
     a.text.push_str(&b.text);
     a.cues.extend(b.cues);
+    a.words += b.words;
     a.stuck = false;
     a
 }
@@ -1029,7 +1056,11 @@ fn join_units(mut a: Unit, b: Unit) -> Unit {
 ///
 /// Linear: every unit before the first short, non-stuck one is already settled, so `out` holds
 /// the settled prefix and `rest` the unprocessed tail (same result as rescanning from index 0).
-fn merge_short(input: Vec<Unit>, max_ms: i64) -> Vec<Unit> {
+fn merge_short(mut input: Vec<Unit>, max_ms: i64) -> Vec<Unit> {
+    // Counted once: recounting a growing joined text is quadratic.
+    for u in &mut input {
+        u.words = word_count(&u.text);
+    }
     let fits = |u: &Unit, o: &Unit| u.end_ms.max(o.end_ms) - u.start_ms.min(o.start_ms) <= max_ms;
     let mut out: Vec<Unit> = Vec::with_capacity(input.len());
     let mut rest: VecDeque<Unit> = input.into();
