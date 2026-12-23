@@ -1322,3 +1322,64 @@ fn long_cue_budget_boundaries() {
         t.segments[0].end_ms
     );
 }
+
+#[test]
+fn a_later_same_start_run_is_cut_at_its_first_cue() {
+    let (a, b, c, d) = (words(8, "a"), words(4, "b"), words(4, "c"), words(4, "d"));
+    let e = format!("{}.", words(4, "e"));
+    // Midpoint 9 s: the two cues starting there tie, and the second is nearer the middle index.
+    let r = seg(&srt(&[
+        ("00:00:00,000", "00:00:09,000", &a),
+        ("00:00:09,000", "00:00:13,000", &b),
+        ("00:00:09,000", "00:00:13,000", &c),
+        ("00:00:13,000", "00:00:16,000", &d),
+        ("00:00:16,000", "00:00:18,000", &e),
+    ]));
+    assert_eq!(r.split_by, Split::Sentence);
+    assert_eq!(texts(&r), vec![a, format!("{b} {c} {d} {e}")]);
+}
+
+#[test]
+fn keeps_units_that_are_too_long_but_cannot_be_split() {
+    let opts = SegmentOptions {
+        max_clip_ms: Some(1000.0),
+        ..Default::default()
+    };
+    // Trimmed to 8.5 s, still over max_clip_ms, and there is no word boundary to split at.
+    let r = seg_with(
+        &srt(&[("00:00:00,000", "00:00:40,000", "Supercalifragilistic")]),
+        opts.clone(),
+    );
+    assert_eq!(texts(&r), vec!["Supercalifragilistic"]);
+    assert_eq!((r.segments[0].start_ms, r.segments[0].end_ms), (0, 8900));
+
+    // Both halves of a split are unsplittable: neither is lost and the order is kept.
+    let r = seg_with(
+        &srt(&[(
+            "00:00:00,000",
+            "00:00:40,000",
+            "Supercalifragilistic expialidocious",
+        )]),
+        opts,
+    );
+    assert_eq!(texts(&r), vec!["Supercalifragilistic", "expialidocious"]);
+}
+
+#[test]
+fn equidistant_boundaries_with_different_starts_keep_the_earlier_one() {
+    // Midpoint 9 s: the 6 s and 12 s boundaries tie; 12 s is nearer the middle index.
+    // With "," the comma candidate takes the same path as the nearest one.
+    for stop in ["", ","] {
+        let a = format!("{}{stop}", words(5, "a"));
+        let b = format!("{}{stop}", words(5, "b"));
+        let c = format!("{}{stop}", words(5, "c"));
+        let d = format!("{}.", words(5, "d"));
+        let r = seg(&srt(&[
+            ("00:00:00,000", "00:00:06,000", &a),
+            ("00:00:06,000", "00:00:12,000", &b),
+            ("00:00:12,000", "00:00:15,000", &c),
+            ("00:00:15,000", "00:00:18,000", &d),
+        ]));
+        assert_eq!(texts(&r), vec![a.clone(), format!("{b} {c} {d}")]);
+    }
+}
