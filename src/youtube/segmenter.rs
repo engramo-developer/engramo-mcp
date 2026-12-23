@@ -965,16 +965,25 @@ fn split_single_cue(cue: &Cue) -> Option<(Cue, Cue)> {
 }
 
 /// Splits a unit in two, or hands it back when it cannot be split. The cues are moved.
+/// With `halve`, a multi-cue unit is cut at its middle index without looking for a boundary.
 ///
-/// Cues sharing one start time are equally far from the middle; among them the one nearest the
-/// middle index wins, so such a run is halved rather than peeled one cue at a time.
-fn split_cues(mut unit: Unit) -> Result<(Unit, Unit), Unit> {
+/// Cues that start with the unit are all equally far from the middle; among them the one nearest
+/// the middle index wins, so such a run is halved rather than peeled one cue at a time. (Differs
+/// from the web app on purpose.) Any other tie keeps the first, which is a clean time boundary.
+fn split_cues(mut unit: Unit, halve: bool) -> Result<(Unit, Unit), Unit> {
     if unit.cues.len() == 1 {
         return match split_single_cue(&unit.cues[0]) {
             Some((a, b)) => Ok((to_unit(vec![a]), to_unit(vec![b]))),
             None => Err(unit),
         };
     }
+    if halve {
+        let right = unit.cues.split_off(unit.cues.len() / 2);
+        unit.cues.shrink_to_fit();
+        return Ok((to_unit(unit.cues), to_unit(right)));
+    }
+    #[cfg(test)]
+    SPLIT_VISITS.set(SPLIT_VISITS.get() + unit.cues.len());
     let cues = &unit.cues;
     let mid = (unit.start_ms + unit.end_ms) as f64 / 2.0;
     let half = cues.len() / 2;
@@ -982,7 +991,8 @@ fn split_cues(mut unit: Unit) -> Result<(Unit, Unit), Unit> {
     let closer = |i: usize, dist: f64, best: usize, best_dist: f64| {
         dist < best_dist
             || (dist == best_dist
-                && cues[i].start_ms == cues[best].start_ms
+                && cues[i].start_ms == unit.start_ms
+                && cues[best].start_ms == unit.start_ms
                 && i.abs_diff(half) < best.abs_diff(half))
     };
     let mut comma = 0usize;
@@ -1018,9 +1028,19 @@ fn split_cues(mut unit: Unit) -> Result<(Unit, Unit), Unit> {
     Ok((to_unit(unit.cues), to_unit(right)))
 }
 
-/// Splits until every unit fits `max_ms` or cannot be split. Uses a work list, not recursion:
-/// hostile input must not be able to overflow the stack.
+/// Cue visits allowed per input cue before splits stop looking for the best boundary.
+const SPLIT_VISITS_PER_CUE: usize = 256;
+
+#[cfg(test)]
+thread_local! {
+    /// Cues scanned for a boundary on this thread.
+    pub(super) static SPLIT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Splits until every unit fits `max_ms` or cannot be split, using a work list. Boundary scans
+/// are budgeted; past the budget, units are cut at the middle index.
 fn split_long(unit: Unit, max_ms: i64) -> Vec<Unit> {
+    let mut budget = unit.cues.len().saturating_mul(SPLIT_VISITS_PER_CUE);
     let mut out = Vec::new();
     let mut work = vec![unit];
     while let Some(unit) = work.pop() {
@@ -1028,7 +1048,13 @@ fn split_long(unit: Unit, max_ms: i64) -> Vec<Unit> {
             out.push(unit);
             continue;
         }
-        match split_cues(unit) {
+        // Only multi-cue scans are charged; a single cue is split by its text.
+        let n = unit.cues.len();
+        let halve = n > 1 && budget < n;
+        if n > 1 {
+            budget = budget.saturating_sub(n);
+        }
+        match split_cues(unit, halve) {
             // The left half goes on top, which keeps the output in order.
             Ok((a, b)) => work.extend([b, a]),
             Err(unit) => out.push(unit),
