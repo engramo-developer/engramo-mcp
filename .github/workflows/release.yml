@@ -179,13 +179,14 @@ jobs:
   #                                 run as `/bin/sh <path>`, which execs the static
   #                                 musl binary for `uname -m` from:
   #   server/linux/engramo-mcp-x64, server/linux/engramo-mcp-arm64
-  # Runs on macOS for `lipo`, and holds no secrets or write permissions
+  # Runs on Linux (`llvm-lipo` merges the macOS binaries) so a release does not
+  # wait for a third macOS runner. Holds no secrets or write permissions
   # (attestation is a separate job): the packer comes from npm (installed from a committed
   # lockfile), so it never shares a job that can publish to npm.
   mcpb:
     name: Claude Desktop extension (.mcpb)
     needs: [build, resolve]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -202,14 +203,30 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Install llvm-lipo
+        run: |
+          set -euo pipefail
+          if ! command -v llvm-lipo; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends llvm
+          fi
+          llvm-lipo --version
+
       - name: Stage bundle
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p stage/server
-          lipo -create engramo-mcp-darwin-arm64 engramo-mcp-darwin-x64 -output stage/server/engramo-mcp
-          lipo stage/server/engramo-mcp -verify_arch arm64 x86_64
+          llvm-lipo -create engramo-mcp-darwin-arm64 engramo-mcp-darwin-x64 -output stage/server/engramo-mcp
+          llvm-lipo stage/server/engramo-mcp -verify_arch arm64 x86_64
+          # codesign is not available here, so prove each slice is byte-identical
+          # to the macOS build's output: Apple Silicon refuses to run a binary
+          # whose (ad-hoc, linker-made) signature no longer matches.
+          llvm-lipo stage/server/engramo-mcp -thin arm64 -output slice-arm64
+          llvm-lipo stage/server/engramo-mcp -thin x86_64 -output slice-x64
+          cmp slice-arm64 engramo-mcp-darwin-arm64
+          cmp slice-x64 engramo-mcp-darwin-x64
           cp engramo-mcp-win32-x64.exe stage/server/engramo-mcp.exe
           mkdir -p stage/server/linux
           cp mcpb/linux-launcher.sh stage/server/linux/engramo-mcp
