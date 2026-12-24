@@ -94,11 +94,15 @@ jobs:
             target: aarch64-unknown-linux-musl
             artifact: engramo-mcp-linux-arm64
             use_zigbuild: true
-          - runner: macos-latest
+          # Both macOS targets build on an Intel runner: `macos-latest` is arm64,
+          # and v1.3.10 and v1.3.11 stalled because GitHub had no arm64 macOS
+          # runner to assign. The arm64 binary is cross-compiled; Apple's linker
+          # still ad-hoc signs it, which is verified below.
+          - runner: macos-26-intel
             target: aarch64-apple-darwin
             artifact: engramo-mcp-darwin-arm64
             use_zigbuild: false
-          - runner: macos-latest
+          - runner: macos-26-intel
             target: x86_64-apple-darwin
             artifact: engramo-mcp-darwin-x64
             use_zigbuild: false
@@ -157,6 +161,16 @@ jobs:
       - name: Build (macOS, Windows)
         if: ${{ !matrix.use_zigbuild }}
         run: cargo build --release --target ${{ matrix.target }}
+
+      # The arm64 binary cannot run on the Intel runner, so check what would stop
+      # it from starting: wrong architecture or a missing/invalid signature.
+      - name: Verify arm64 macOS binary
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          set -euo pipefail
+          BIN=target/${{ matrix.target }}/release/engramo-mcp
+          lipo "$BIN" -verify_arch arm64
+          codesign --verify --strict --verbose=2 "$BIN"
 
       - name: Rename binary
         # bash on every runner (Git Bash on Windows) so `cp` behaves the same.
