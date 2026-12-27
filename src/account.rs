@@ -28,6 +28,13 @@ pub fn resource_label(resource_type: &str) -> Option<&'static str> {
     })
 }
 
+/// Limits of functions that the hosted server has no tool for; left out of the account view.
+const HIDDEN_RESOURCES: [&str; 3] = [
+    "youtube_drafts",
+    "ai_agent_messages",
+    "premium_tts_generations",
+];
+
 /// Human name for a gated function (`feature` in the API's 403 body); `None` when unknown.
 pub fn feature_label(feature: &str) -> Option<&'static str> {
     Some(match feature {
@@ -157,7 +164,7 @@ impl From<UsageEntryDto> for UsageView {
 }
 
 /// Fetches `/me` and `/me/usage` concurrently and normalizes them. Entries with nothing used
-/// and a limit of 0 (a function this account doesn't have) are left out. Any failure fails the
+/// and a limit of 0 (a function this account doesn't have) and [`HIDDEN_RESOURCES`] are left out. Any failure fails the
 /// whole view — a partial answer about limits is worse than a clear error.
 pub async fn account_usage(client: &EngramoClient) -> Result<AccountUsageView, ApiError> {
     let (me, usage) = tokio::try_join!(client.get_me(), client.get_usage())?;
@@ -167,6 +174,7 @@ pub async fn account_usage(client: &EngramoClient) -> Result<AccountUsageView, A
             .usage
             .into_iter()
             .filter(|e| e.limit != 0 || e.used != 0)
+            .filter(|e| !HIDDEN_RESOURCES.contains(&e.resource_type.as_str()))
             .map(Into::into)
             .collect(),
     })
@@ -421,5 +429,34 @@ mod tests {
         assert_eq!(v["daily"]["used"], 0);
         assert_eq!(v["daily"]["remaining"], 5);
         assert!(v.get("hourly").is_none() && v.get("catalogId").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_account_usage_leaves_out_limits_without_a_tool() {
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let entry = |r: &str| json!({"resource_type": r, "used": 1, "limit": 5});
+        Mock::given(method("GET"))
+            .and(path("/me/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "plan_id": "basic",
+                "usage": [
+                    entry("youtube_drafts"),
+                    entry("cards_total"),
+                    entry("ai_agent_messages"),
+                    entry("premium_tts_generations"),
+                ]
+            })))
+            .mount(&server)
+            .await;
+        fixtures::mount_account(&server).await;
+        let view = account_usage(&EngramoClient::new(server.uri(), "tok"))
+            .await
+            .unwrap();
+        let keys: Vec<_> = view.usage.iter().map(|u| u.resource.as_str()).collect();
+        assert_eq!(keys, ["cards_total"]);
     }
 }
