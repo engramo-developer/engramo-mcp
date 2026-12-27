@@ -42,7 +42,7 @@
           "Add or remove decks in a learning path",
           "Find decks by language, topic and level",
           "Share a deck with other EngrAmo users",
-          "Show your plan limits and usage",
+          "Show your limits and usage",
           "Turn on shadowing (speaking practice) for a deck",
           "Set a deck's cover image"
         ],
@@ -80,10 +80,10 @@
               "expected_behavior": "ChatGPT calls list_catalogs with front_languages [\"es\"], back_languages [\"en\"], levels [\"beginner\"] and filter \"public\", and shows at least one public catalog with its name and card count."
             },
             {
-              "description": "Check the current plan, limits and usage.",
-              "prompt": "What plan am I on and how many catalogs can I still create?",
-              "tools_triggered": "get_subscription_usage",
-              "expected_behavior": "ChatGPT reports the plan name, catalogs used and remaining against the limit, and when the limit resets. No purchase or upgrade link is shown; plans are not sold in the app."
+              "description": "Check the account's limits and usage.",
+              "prompt": "How many catalogs can I still create?",
+              "tools_triggered": "get_account_usage",
+              "expected_behavior": "ChatGPT reports the catalogs used and remaining against the limit, and whether and when the limit resets."
             },
             {
               "description": "Share a deck with another EngrAmo user by their user id, then list its collaborators. The target user id belongs to a dedicated review account.",
@@ -102,8 +102,8 @@
               "prompt": "Make me a list of 10 French vocabulary words in CSV format so I can import them into Anki."
             },
             {
-              "description": "A question about a ChatGPT plan, not the user's EngrAmo plan. Must not trigger get_subscription_usage.",
-              "prompt": "What's included in ChatGPT Plus?"
+              "description": "A question about ChatGPT's own limits, not the user's EngrAmo limits. Must not trigger get_account_usage.",
+              "prompt": "How many messages can I send in ChatGPT per day?"
             }
           ]
         },
@@ -111,7 +111,7 @@
         "commerce": false
       },
       "publication": {
-        "release_notes": "EngrAmo for ChatGPT.\n\n- Create flashcard decks from any topic, article or notes, written by ChatGPT, with bold or highlighted key phrases and word-by-word dictionaries for language cards.\n- See which cards are due today and get quizzed on them in the chat.\n- Find decks by language, topic and level, including public decks.\n- Share a deck with other EngrAmo users by their user id.\n- See your plan limits and usage.\n- Turn on shadowing (speaking practice) for a deck and set a deck's cover image.\n- Edit or move cards, organise decks into learning paths, and delete what you no longer need.\n\nSign in with your EngrAmo account. You can disconnect at any time from Settings → Connected apps in the EngrAmo app."
+        "release_notes": "EngrAmo for ChatGPT.\n\n- Create flashcard decks from any topic, article or notes, written by ChatGPT, with bold or highlighted key phrases and word-by-word dictionaries for language cards.\n- See which cards are due today and get quizzed on them in the chat.\n- Find decks by language, topic and level, including public decks.\n- Share a deck with other EngrAmo users by their user id.\n- See your limits and usage.\n- Turn on shadowing (speaking practice) for a deck and set a deck's cover image.\n- Edit or move cards, organise decks into learning paths, and delete what you no longer need.\n\nSign in with your EngrAmo account. You can disconnect at any time from Settings → Connected apps in the EngrAmo app."
       }
     }
   }

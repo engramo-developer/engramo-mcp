@@ -33,9 +33,9 @@ Claude keeps both keys in your computer's secure storage (Keychain on Mac).
 Start a new **Chat** (the extension doesn't work in Claude's Code mode) and paste:
 
 ```text
-Check my EngrAmo connection: call get_server_version, list_tts_voices and get_subscription_usage.
+Check my EngrAmo connection: call get_server_version, list_tts_voices and get_account_usage.
 Tell me in plain words the server version, whether card audio is ready (and the default voice), my
-plan, and how many cards I can still create. If any call fails, explain why and how to fix it.
+limits, and how many cards I can still create. If any call fails, explain why and how to fix it.
 ```
 
 When Claude asks for permission to use EngrAmo, click **Allow**. It should say card audio is ready.

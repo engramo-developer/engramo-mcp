@@ -28,17 +28,17 @@ src/
 │                       in http (UpstreamLimits) — since engram-api's DB pool is tiny
 ├── error.rs         — ApiError enum: maps HTTP status → typed error
 │                       (402/429 → QuotaExceeded, 403 `FEATURE_NOT_ENTITLED` → FeatureNotEntitled; both
-│                       messages end with PLAN_CHANGE_HINT — plans aren't self-service, never point at an app screen)
+│                       messages point at `get_account_usage`; no error text talks about pricing)
 ├── http_auth.rs     — http mode's auth edge: bearer extraction/validation, the CURRENT_BEARER_TOKEN
 │                       task-local, and SessionTokens (binds each MCP session to the token that
 │                       opened it — rmcp authorizes later requests on the session id alone)
 ├── dto.rs           — lightweight DTOs mirroring API JSON shapes
+├── account.rs       — the caller's userId/limits/usage as one normalized view (shared by the
+│                       `get_account_usage` tool and `engramo://account`), plus the resource /
+│                       function labels and UTC reset rules `error.rs` uses for quota / not-available messages
 ├── catalog_filters.rs — pure helpers for catalog front/back languages, topics, levels (normalize, join/split
 │                       `learn`, level groups, filter hint) + `filter_options_view` shared by the
 │                       `get_catalog_filter_options` tool and `engramo://catalog-filters`
-├── subscription.rs  — the caller's userId/plan/limits/usage as one normalized view (shared by the
-│                       `get_subscription_usage` tool and `engramo://subscription`), plus the resource /
-│                       feature labels and UTC reset rules `error.rs` uses for quota / plan-feature messages
 ├── server.rs        — EngramoMcpServer: ServerHandler impl + always-on tool handlers; `new()`
 │                       conditionally sums in `Self::paid_ai_tools_router()` when the flag is on;
 │                       `with_tts()` separately sums in the local-TTS router (see `tts/` below)
@@ -52,13 +52,10 @@ src/
 │   ├── media.rs     — ListMediaParams
 │   ├── generate.rs  — GenerateCardParams, GenerateCatalogWithCardsParams, GenerateCardsParams
 │   │                   (bring-your-own-AI — always on, no server-side generation cost)
-│   ├── ai.rs        — feature-flagged paid-AI tools (TTS, translate, dictionary, AI-agent chat,
+│   ├── ai.rs        — feature-flagged paid-AI tools (TTS, translate, dictionary,
 │   │                   translate_batch_import) — own `#[tool_router(router = paid_ai_tools_router)]`
 │   │                   impl block on `EngramoMcpServer`, only registered when ENGRAMO_ENABLE_PAID_AI is on
 │   ├── quizzes.rs   — `preview_quizzes` + `check_quizzes` (read-only; own `quiz_tools_router`) and the `quizTells` helpers the write tools use (see `quiz_preview/`)
-│   ├── youtube.rs   — `parse_youtube_captions` (pure/offline) + `generate_youtube_catalog` (thin wrapper that
-│   │                   builds a `generate_catalog_with_cards` request of clip cards), both always on in stdio + http: params,
-│   │                   own `#[tool_router(router = youtube_tools_router)]` impl block; never fetches YouTube
 │   └── tts.rs       — local, bring-your-own-key TTS tools (list_tts_voices, generate_card_audio);
 │                       own `#[tool_router(router = local_tts_tools_router)]` impl block, only
 │                       registered by `EngramoMcpServer::with_tts()` — stdio only, see `tts/` below
@@ -69,13 +66,10 @@ src/
 │   │                   per-key error classification, upstream-text scrubbing
 │   └── mp3.rs       — AudioEncoder seam + pcm16_mono_to_mp3 (statically linked LAME, LGPL-2.0 —
 │                       see THIRD_PARTY_LICENSES)
-├── youtube/         — pure helpers for `parse_youtube_captions`: `mod.rs` (video id from URL/bare id, time
-│   │                   strings), `segmenter.rs` (faithful port of the web app's youtube-segmenter.ts; no regex crate)
-│   └── segmenter_tests.rs — port of the web spec + fixtures
 ├── resources/
-│   └── mod.rs       — MCP Resources: engramo://catalogs, due, stats, learning-paths, subscription, card-schema, catalog-filters
+│   └── mod.rs       — MCP Resources: engramo://catalogs, due, stats, learning-paths, account, card-schema, catalog-filters
 └── prompts/
-    └── mod.rs       — MCP Prompts: review_session, create_flashcard, create_language_deck, create_youtube_deck, explain_card, study_plan, add_quizzes, review_quizzes
+    └── mod.rs       — MCP Prompts: review_session, create_flashcard, create_language_deck, explain_card, study_plan, add_quizzes, review_quizzes
 ```
 
 ---

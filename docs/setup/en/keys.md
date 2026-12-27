@@ -21,7 +21,7 @@ This lets the app on your computer use your EngrAmo account.
 ## 2. Gemini API key (free)
 
 This lets the app make card audio with Google's voices. It's free, and the audio uses your own Google
-quota, not your EngrAmo plan.
+quota, not your EngrAmo limits.
 
 1. Open <https://aistudio.google.com/apikey> and sign in with a Google account.
 2. If asked, accept the terms.

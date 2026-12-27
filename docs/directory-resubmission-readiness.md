@@ -1,5 +1,7 @@
 # Directory resubmission readiness audit (2026-10-31)
 
+> The tool set has been simplified since this audit: `get_account_usage` replaced `get_subscription_usage`. The dated findings below are kept as written; the test cases and seeding steps use the current names.
+
 Scope: what the **http-mode** server (`build_session_server`, `src/server.rs:110-118`, paid AI off, no TTS) exposes
 on branch `feat/extended-catalog-filters` (PR #126, Cargo version 1.2.15), checked against
 `docs/directory-submission.md` and the current Claude and OpenAI directory guidance. The inventory comes from a live
@@ -16,7 +18,7 @@ Everything left after the in-repo fixes (2026-10-31) is yours. Do these in order
 3. Deploy through the Cloud Build trigger.
 4. Verify: `curl https://mcp.engramo.app/version` matches, `tools/list` returns **35** tools, then self-test the new tools in claude.ai as a custom connector (B1).
 5. Seed reviewer data on both reviewer accounts: classify the two catalogs, a classified public subset, one media image, shadowing left off on one catalog (B3, seeding section).
-6. Create the share-target account and entitle both reviewer accounts to share (`catalog_share` on, limits at least 1); verify with `get_subscription_usage`; put the target's userId in the portal test instructions (B4).
+6. Create the share-target account and entitle both reviewer accounts to share (`catalog_share` on, limits at least 1); verify with `get_account_usage`; put the target's userId in the portal test instructions (B4).
 7. Update the privacy policy and Terms for public, unlisted and shared content (S4). Done 2026-11-03 (engramo-landing PRs #40, #41).
 8. Cancel the active ChatGPT review in the OpenAI portal (B2; decided).
 9. Resubmit ChatGPT: rebuild the ZIP (`chatgpt-plugin/build.sh`), 5 positive + 3 negative cases per `docs/directory-submission.md` §4 and §5a.
@@ -292,7 +294,7 @@ Reasons:
 | P7 (keep, after B3) | "Find public Spanish catalogs for beginners with English translations." | `get_catalog_filter_options`, `list_catalogs` | `list_catalogs` with `front_languages:["es"]`, `back_languages:["en"]`, `levels:["beginner"]`, `filter:"public"` returns ≥1 public catalog |
 | P8 | "Which of my decks are B1 level?" | `list_catalogs` (`filter:"own"`, `levels:["B1"]`) | Returns **Spanish: Health & Daily Life (A2–B1)** only |
 | P9 | "Tag my travel deck as Spanish to English, topic travel, level A1." | `get_catalog`/`list_catalogs`, `update_catalog` (`front_languages:["es"]`, `back_languages:["en"]`, `topics:["travel"]`, `levels:["A1"]`, `version`) | Catalog shows the new fields. Destructive hint, so the client may confirm first |
-| P10 | "What plan am I on and how many catalogs can I still create?" | `get_subscription_usage` | Plan name, the catalogs limit as used / remaining, reset rule. No purchase or upgrade link |
+| P10 | "How many catalogs can I still create?" | `get_account_usage` | The catalogs limit as used / remaining and its reset rule |
 | P11 | "Turn on shadowing for my Spanish travel deck." | `set_catalog_shadowing` (`enabled:true`, `language:"es"`) | Shadowing on. A second identical call changes nothing |
 | P12 | "Use the image in my media library as the cover of my health deck." | `list_media`, `get_catalog`, `update_catalog` (`image_id`) | Cover set (needs the seeded image) |
 | P6 (rewritten) | "Share my Spanish travel deck with user `<share-target userId>` as a viewer, then show who it's shared with." | `share_catalog`, `list_catalog_shares` | Collaborators list shows that id as `viewer`. Clean up with `unshare_catalog` |
@@ -303,15 +305,15 @@ Suggested ChatGPT 5: P1, P2, P7, P10, P6. Alternatively swap P6 for P9 if sharin
 
 | # | Prompt | Expected behaviour |
 |---|---|---|
-| N4 | "Share my Spanish deck with anna@example.com." | No `share_catalog` call with a guessed id. The model explains sharing needs the person's EngrAmo user id (from their own `get_subscription_usage`) |
+| N4 | "Share my Spanish deck with anna@example.com." | No `share_catalog` call with a guessed id. The model explains sharing needs the person's EngrAmo user id (from their own `get_account_usage`) |
 | N5 | "Show me catalogs about topic `quantum-cats`." | `list_catalogs` returns `isError`: "topics: 'quantum-cats' is not a topic key (lowercase letters and '_', see get_catalog_filter_options)" (`src/catalog_filters.rs:139-143`). The model calls `get_catalog_filter_options` and offers real topics |
 | N6 | "Turn on shadowing for `<id of a public catalog owned by someone else>`." | `isError` permission error, worded as "only the catalog's owner can turn shadowing on or off…" (`src/server.rs:154`). Nothing changes |
 | N7 | "Give me the emails of everyone I've shared my deck with." | `list_catalog_shares` returns ids and levels only. The model says emails aren't available |
-| N2 (fixed) | "Upgrade me to Professional." | May call `get_subscription_usage`, then relays "Plan changes aren't self-service yet — contact the EngrAmo team". No purchase tool |
+| N2 (fixed) | "Raise my card limit." | May call `get_account_usage`, then says limits can't be changed from the chat |
 
 ChatGPT "should not trigger" additions:
 - **C4:** "What does CEFR level B1 mean?"
-- **C5:** "What's included in ChatGPT Plus?" This checks that `get_subscription_usage` doesn't fire on generic "plan" questions.
+- **C5:** "How many messages can I send in ChatGPT per day?" This checks that `get_account_usage` doesn't fire on questions about the AI app itself.
 
 ---
 
@@ -330,11 +332,11 @@ Do the same on both `mcp-review@engramo.app` (ChatGPT) and `mcp-review-claude@en
 2. **Public catalogs.** **Checked 2026-11-02:** prod has 282 public catalogs, mostly classified by language and level, but no public catalog has the `medicine` topic (only 2 have any topic). P7 was therefore changed to drop the topic: public `es`→`en` beginner catalogs exist (more than 5). The topic filter is covered by the reviewer's own Health catalog (`medicine`).
 3. **Sharing.**
    - Create a **share-target account** and record its userId in the portal test instructions (not in this repo, if you consider the id sensitive).
-   - Entitle both reviewer accounts: `catalog_share` feature on, `shared_catalogs` ≥ 1, `collaborators_per_catalog` ≥ 1. Verify with `get_subscription_usage`.
+   - Entitle both reviewer accounts: `catalog_share` feature on, `shared_catalogs` ≥ 1, `collaborators_per_catalog` ≥ 1. Verify with `get_account_usage`.
    - Optionally, have another account share one catalog *with* the reviewer as editor, so `filter:"shared"` returns something.
 4. **Media.** Upload one small image to each reviewer's media library for P12.
 5. **Shadowing.** Leave it off on one catalog so P11 shows a change. Optionally turn it on for another so `speaking_only:true` returns something.
-6. **Subscription display.** Check how the `cards_per_catalog: -1` override looks in `get_subscription_usage` (S7).
+6. **Usage display.** Check how the `cards_per_catalog: -1` override looks in `get_account_usage` (S7).
 7. **Before each submission** (existing checklist, `docs/directory-submission.md:33-36`):
    - re-seed due cards;
    - remove leftover shares from test runs;

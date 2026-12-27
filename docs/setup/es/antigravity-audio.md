@@ -71,9 +71,9 @@ Más ideas (en inglés): [ejemplos de mensajes](../../prompt-examples.md).
 Después de una actualización, o si algo deja de funcionar, pega:
 
 ```text
-Comprueba mi conexión con EngrAmo: llama a get_server_version, list_tts_voices y get_subscription_usage.
-Dime con palabras sencillas la versión del servidor, si el audio está listo (y la voz por defecto), mi
-plan y cuántas tarjetas puedo crear todavía. Si alguna llamada falla, explica por qué y cómo arreglarlo.
+Comprueba mi conexión con EngrAmo: llama a get_server_version, list_tts_voices y get_account_usage.
+Dime con palabras sencillas la versión del servidor, si el audio está listo (y la voz por defecto), mis
+límites y cuántas tarjetas puedo crear todavía. Si alguna llamada falla, explica por qué y cómo arreglarlo.
 ```
 
 ## Solución de problemas

@@ -62,9 +62,9 @@ tell me in plain words what you're doing.
 **To check the setup later** (after an update, or if something stops working), paste:
 
 ```text
-Check my EngrAmo connection: call get_server_version, list_tts_voices and get_subscription_usage.
+Check my EngrAmo connection: call get_server_version, list_tts_voices and get_account_usage.
 Tell me in plain words the server version, whether card audio is ready (and the default voice), my
-plan, and how many cards I can still create. If any call fails, explain why and how to fix it.
+limits, and how many cards I can still create. If any call fails, explain why and how to fix it.
 ```
 
 When it says ready, ask for cards in your own words, for example:
@@ -537,7 +537,7 @@ portal and is set as the `_OPENAI_APPS_CHALLENGE` substitution on the prod Cloud
 Every deployment is **bring-your-own-AI**: the calling model (Claude, ChatGPT, …) does all generation —
 translation, dictionaries, phrasing — and `engramo-mcp` only persists the result via `generate_card` /
 `generate_catalog_with_cards` / `generate_cards`. This costs the EngrAmo account nothing beyond normal
-storage quotas, and needs no paid EngrAmo plan.
+storage limits; the server makes no AI calls of its own for this.
 
 ## Environment variables
 
@@ -563,7 +563,7 @@ For ready-to-paste prompts that use them, see [docs/prompt-examples.md](docs/pro
 | Tool | Description |
 |---|---|
 | `get_server_version` | Get this MCP server's own build version (not a catalog/card's `version` field). No API call |
-| `get_subscription_usage` | Your userId, plan and features, and every limit: used, remaining, unlimited or not included, its window (lifetime or monthly, plus daily/hourly sub-limits) and when it resets (UTC). Call it after a "Quota exceeded" or "Not included in your plan" error |
+| `get_account_usage` | Your userId and every limit: used, remaining or unlimited, its window (lifetime or monthly, plus daily/hourly sub-limits) and when it resets (UTC). Call it after a "Quota exceeded" error |
 
 ### Catalogs
 | Tool | Description |
@@ -573,7 +573,7 @@ For ready-to-paste prompts that use them, see [docs/prompt-examples.md](docs/pro
 | `get_catalog` | Get a single catalog by ID, including its description, tags and shadowing settings |
 | `update_catalog` | Update a catalog's name, description, tags, visibility, cover image (`image_id`, from `upload_media`) or classification (`front_languages`, `back_languages`, `topics`, `levels`; each replaces the previous list); needs the current `version` |
 | `set_catalog_shadowing` | Turn shadowing (speaking practice) on or off for a catalog, or change its language |
-| `share_catalog` | Share a catalog you own with other users by user id (UUID, not email) as `viewer` (default) or `editor`; re-sharing changes their level. Returns the full collaborator list. Ask people for their user id; they can get it from `get_subscription_usage` |
+| `share_catalog` | Share a catalog you own with other users by user id (UUID, not email) as `viewer` (default) or `editor`; re-sharing changes their level. Returns the full collaborator list. Ask people for their user id; they can get it from `get_account_usage` |
 | `unshare_catalog` | Remove users' access to a catalog you own. Returns the remaining collaborators |
 | `list_catalog_shares` | List who a catalog is shared with and their access level (owner or editors) |
 | `delete_catalog` | Delete a catalog. It is archived instead if it has cards, a cover image, or is in an active learning path; there is no restore |
@@ -628,11 +628,11 @@ Reviews are graded in the EngrAmo app; there is no tool for submitting a review.
 | `generate_catalog_with_cards` | Create a catalog with cards in one call, optionally with a cover image (`image_id`) and classification (`front_languages`, `back_languages`, `topics`, `levels`) — same bring-your-own-AI model. To add or replace the cover of an existing catalog, use `update_catalog` |
 | `generate_cards` | Add multiple cards to an existing catalog — same bring-your-own-AI model |
 
-### YouTube captions
+### Quizzes
 | Tool | Description |
 |---|---|
-| `parse_youtube_captions` | Turn pasted captions (SRT, VTT or YouTube transcript-panel text) plus a video URL/id into numbered, timed clips (`startMs`/`endMs`). Pure and offline: never fetches YouTube, no API call. Optional `format`, `split`, `from`/`to`. Show the numbered clips to the user and let them pick before creating cards |
-| `generate_youtube_catalog` | Create a new private language catalog from selected YouTube clips (`start_ms`/`end_ms` from `parse_youtube_captions`, plus your `text`, `translation` and optional `dictionary`); max 200 clips per call. Wrapper over `generate_catalog_with_cards`; follow the `create_youtube_deck` prompt |
+| `preview_quizzes` | Show the saved author quizzes of a card or catalog as the learner sees them |
+| `check_quizzes` | Dry-run quiz drafts before saving them |
 
 ### Text-to-speech (stdio, opt-in)
 Only present when `ENGRAMO_TTS_GEMINI_API_KEYS` is set (`stdio` mode only) — see
@@ -655,11 +655,10 @@ Beyond plain text, a card's `face`/`back` can carry:
 | `audio_id` | Your own audio (a recording, a clip from your own TTS) — upload it with `upload_media` first, or set it automatically by calling `generate_card_audio` (`stdio` only, see below) |
 | `visual_id` + `visual_type` | Your own image/video, same pattern as `audio_id` |
 
-A catalog can also have `image_id` (cover image), set with `generate_catalog_with_cards` or later with `update_catalog` (a cover can be replaced, not removed). None of this needs a paid EngrAmo
-plan — dictionary/translation are done by the calling model, images are entirely bring-your-own via
+A catalog can also have `image_id` (cover image), set with `generate_catalog_with_cards` or later with `update_catalog` (a cover can be replaced, not removed). EngrAmo makes no AI calls for any of this: dictionary/translation are done by the calling model, images are entirely bring-your-own via
 `upload_media` (max ~10MB per file), and face audio is either bring-your-own the same way or
 generated locally with your own TTS key via `generate_card_audio`. See `engramo://card-schema` for
-the full schema and four worked examples, and [`docs/prompt-examples.md`](docs/prompt-examples.md)
+the full schema and worked examples, and [`docs/prompt-examples.md`](docs/prompt-examples.md)
 for ready-to-paste prompts covering all of this end to end.
 
 **Adding a lot of cards/media at once?** `upload_media` is one file per call, fine for a handful of
@@ -736,7 +735,7 @@ The server also exposes **MCP Resources** (live data readable as context):
 | `engramo://learning/due` | Cards due for review today |
 | `engramo://learning/stats` | Learning stats (due_count, total_count) |
 | `engramo://learning-paths` | All learning paths (id, name) |
-| `engramo://subscription` | Your userId, plan, limits and usage (same view as `get_subscription_usage`) |
+| `engramo://account` | Your userId, limits and usage (same view as `get_account_usage`) |
 | `engramo://catalog-filters` | Allowed catalog topics, levels and language codes, plus limits (static, no counts; `get_catalog_filter_options` adds live counts) |
 
 And **MCP Prompts** (guided workflows):
@@ -746,9 +745,10 @@ And **MCP Prompts** (guided workflows):
 | `review_session` | Start a guided spaced-repetition review session |
 | `create_flashcard` | Create a high-quality flashcard for a topic |
 | `create_language_deck` | Create a styled, translated, dictionary-annotated language-learning deck — see [`docs/prompt-examples.md`](docs/prompt-examples.md) |
-| `create_youtube_deck` | Turn a YouTube video into a deck of playable clip cards: captions, pick the lines to keep, translate, create |
 | `explain_card` | Explain a flashcard in depth with examples |
 | `study_plan` | Build a structured study plan from your catalogs |
+| `add_quizzes` | Write author quizzes for the cards of a catalog |
+| `review_quizzes` | Review saved author quizzes and propose fixes |
 
 ## Publishing to npm
 ```bash

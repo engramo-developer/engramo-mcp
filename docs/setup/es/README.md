@@ -50,8 +50,6 @@ restaurante. Pon la frase en inglés en el anverso y la traducción al español 
 
 Más ideas listas para pegar (en inglés): [ejemplos de mensajes](../../prompt-examples.md).
 
-Tarjetas a partir de un vídeo de YouTube, con instrucciones listas para pegar: [mazos de YouTube](youtube.md).
-
 Cuestionarios en tus tarjetas, con instrucciones listas para pegar: [cuestionarios](quizzes.md).
 
 ## Dejar de usar EngrAmo en una aplicación
