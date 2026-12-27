@@ -73,7 +73,7 @@ phrase on the front, exactly as it appears in the text. On the back, give the me
 the original sentence it came from. Skip words a B1 learner already knows. Add audio to every card.
 ```
 
-Works the same for lecture notes, a YouTube transcript, song lyrics or a chapter of a book.
+Works the same for lecture notes, a YouTube transcript or a chapter of a book.
 
 ### 4. Any subject: exam terms and definitions
 

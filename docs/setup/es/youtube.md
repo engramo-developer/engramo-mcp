@@ -12,7 +12,7 @@ ritmo reales.
 1. **Subtítulos.** Lo más fiable, para cualquier asistente: pega los subtítulos. En YouTube, abre la
    descripción del vídeo y pulsa **Mostrar transcripción**, luego copia el texto. También sirve un
    archivo `.srt` o `.vtt`. Los asistentes que pueden ver vídeos (por ejemplo, Gemini) a veces escriben
-   los subtítulos solo con el enlace, pero no siempre (por ejemplo, pueden negarse con canciones).
+   los subtítulos solo con el enlace, pero no siempre.
 2. **Elige las líneas.** El asistente te muestra una lista numerada de clips (`#3  0:41–0:44  ...`).
    Responde con «todos», números («1–12, 20»), un rango de tiempo («2:00–5:30») o un deseo («solo las
    frases útiles»).
@@ -20,9 +20,9 @@ ritmo reales.
 4. **Mazo.** Aparece un nuevo catálogo privado en tu cuenta, listo para estudiar en
    <https://study.engramo.app> y en la app móvil.
 
-**Consejo:** para canciones o fragmentos más largos, pide «una tarjeta por cada línea cantada» (o «por frase»): el asistente une los clips vecinos en uno, con el inicio del primero y el final del último. Los subtítulos automáticos cortan las líneas a mitad de frase, así que las tarjetas siguen los límites de los subtítulos: pide una por línea o por frase, no estrofas enteras.
+**Consejo:** para fragmentos más largos, pide «una tarjeta por frase»: el asistente une los clips vecinos en uno, con el inicio del primero y el final del último. Los subtítulos automáticos cortan las líneas a mitad de frase, así que las tarjetas siguen los límites de los subtítulos: pide una por línea o por frase, no párrafos enteros.
 
-**Nota:** algunos asistentes de IA se niegan a trabajar con letras de canciones. Si el tuyo lo hace, prueba con otro asistente o usa un vídeo con habla (una entrevista, una escena de película, un vlog).
+**Nota:** lo que mejor funciona son los vídeos con habla (una entrevista, una escena de película, un vlog). Usa solo vídeos y textos que tengas derecho a usar.
 
 Los tiempos de los clips siempre salen de los subtítulos, así que cada clip reproduce exactamente esa
 línea. Más tarde puedes ajustar el inicio y el final de un clip en el editor de tarjetas de la app web.
@@ -64,7 +64,7 @@ frases que puedo usar en una conversación cotidiana. Omite los saludos al públ
 Propón los clips y espera mi OK antes de traducir.
 ```
 
-Funciona igual con canciones («solo el estribillo»), escenas de películas o entrevistas.
+Funciona igual con escenas de películas o entrevistas.
 
 ### 5. La instrucción `create_youtube_deck`
 

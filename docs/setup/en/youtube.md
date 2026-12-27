@@ -11,16 +11,16 @@ the key words. You learn the phrases from real speech, with the real voice and t
 1. **Captions.** The most reliable way, for every assistant: paste the captions. On YouTube, open the
    video description and click **Show transcript**, then copy the text. An `.srt` or `.vtt` file works
    too. Assistants that can watch videos (for example Gemini) may write the captions from just the
-   link, but not always (for example, they may refuse songs).
+   link, but not always.
 2. **Pick the lines.** The assistant shows you a numbered list of clips (`#3  0:41–0:44  ...`). Answer
    with "all", numbers ("1–12, 20"), a time range ("2:00–5:30") or a wish ("only the useful phrases").
 3. **Translation and dictionary.** The assistant translates only the clips you picked.
 4. **Deck.** A new private catalog appears in your account, ready to study on <https://study.engramo.app>
    and in the mobile app.
 
-**Tip:** for songs or longer pieces, ask for "one card per sung line" (or "per phrase"): the assistant joins neighbouring clips into one, using the first clip's start and the last clip's end. Auto-captions break lines mid-phrase, so cards follow caption boundaries: ask per line or per phrase, not whole verses.
+**Tip:** for longer pieces, ask for "one card per phrase": the assistant joins neighbouring clips into one, using the first clip's start and the last clip's end. Auto-captions break lines mid-phrase, so cards follow caption boundaries: ask per line or per phrase, not whole paragraphs.
 
-**Note:** some AI assistants refuse to work with song lyrics. If yours does, try another assistant, or use a video with speech (an interview, a film scene, a vlog).
+**Note:** videos with speech work best (an interview, a film scene, a vlog). Use only videos and texts that you may use.
 
 Clip times always come from the captions, so a clip plays exactly that line. You can fine-tune a clip's
 start and end later in the web app's card editor.
@@ -62,7 +62,7 @@ I can use in everyday conversation. Skip greetings to the audience and filler. S
 wait for my OK before translating.
 ```
 
-Works the same for songs ("only the chorus"), film scenes or interviews.
+Works the same for film scenes or interviews.
 
 ### 5. The `create_youtube_deck` prompt
 
