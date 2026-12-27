@@ -1,13 +1,7 @@
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::subscription::{feature_label, format_reset, next_reset, resource_label};
-
-/// How a user changes plan, appended to every quota / plan-feature message and returned as
-/// `howToChange` by `get_subscription_usage`. There is no self-service plan management yet
-/// (plans are changed by the EngrAmo team), so never point at an app screen here.
-pub const PLAN_CHANGE_HINT: &str =
-    "Plan changes aren't self-service yet — contact the EngrAmo team to change your plan.";
+use crate::account::{feature_label, format_reset, next_reset, resource_label};
 
 /// Structured error body returned by the Engramo API for quota exceeded (HTTP 429).
 #[derive(Debug, Deserialize)]
@@ -17,7 +11,6 @@ pub struct QuotaExceededBody {
     pub limit: Option<i64>,
     /// Size of the rejected request; explains a rejection while `used < limit`.
     pub requested: Option<i64>,
-    pub plan_id: Option<String>,
     /// `monthly`, `absolute`, `daily` or `hourly` — the window that ran out.
     pub window: Option<String>,
 }
@@ -26,16 +19,15 @@ pub struct QuotaExceededBody {
 pub const CONFLICT_MESSAGE: &str =
     "resource was modified by another client. Fetch the latest version and retry.";
 
-/// `code` of the API's 403 body when the caller's plan doesn't unlock a feature.
+/// `code` of the API's 403 body when a function isn't available to the account.
 const FEATURE_NOT_ENTITLED_CODE: &str = "FEATURE_NOT_ENTITLED";
 
-/// Structured 403 body for a plan-feature denial; a plain ownership 403 is just
+/// Structured 403 body for a not-available function; a plain ownership 403 is just
 /// `{"error":"Forbidden"}` and has no `code`.
 #[derive(Debug, Deserialize)]
 struct FeatureNotEntitledBody {
     code: Option<String>,
     feature: Option<String>,
-    plan_id: Option<String>,
 }
 
 /// Keeps an identifier from an upstream body only if it looks like one (`snake_case`, short),
@@ -79,26 +71,22 @@ pub enum ApiError {
 
     /// HTTP 402/429. Fields are `None` when the body didn't carry them (an older API build,
     /// or an unparseable body); the message then says the details are unavailable.
-    #[error("{}", quota_message(.resource_type, *.used, *.limit, *.requested, .plan_id.as_deref(), .window.as_deref(), resets_at_ref(.resets_at)))]
+    #[error("{}", quota_message(.resource_type, *.used, *.limit, *.requested, .window.as_deref(), resets_at_ref(.resets_at)))]
     QuotaExceeded {
         resource_type: String,
         used: Option<i64>,
         limit: Option<i64>,
         requested: Option<i64>,
-        plan_id: Option<Box<str>>,
         window: Option<String>,
         /// Computed once when the 429 arrived, so `Display` stays a pure function of the fields.
-        /// `plan_id` and this are boxed to keep `ApiError` under clippy's `result_large_err` threshold.
+        /// Boxed to keep `ApiError` under clippy's `result_large_err` threshold.
         resets_at: Option<Box<chrono::DateTime<chrono::Utc>>>,
     },
 
-    /// HTTP 403 with `code: FEATURE_NOT_ENTITLED`: the caller's plan doesn't include the
-    /// feature. Retrying, or retrying with another id, won't help.
-    #[error("{}", feature_message(.feature, .plan_id.as_deref()))]
-    FeatureNotEntitled {
-        feature: String,
-        plan_id: Option<String>,
-    },
+    /// HTTP 403 with `code: FEATURE_NOT_ENTITLED`: the function isn't available to the
+    /// account. Retrying, or retrying with another id, won't help.
+    #[error("{}", feature_message(.feature))]
+    FeatureNotEntitled { feature: String },
 
     #[error("Bad request: {0}")]
     BadRequest(String),
@@ -206,7 +194,7 @@ impl From<reqwest::Error> for ApiError {
 
 impl ApiError {
     /// Whether this error will recur for every remaining item of a batch (same token, same
-    /// plan), so a per-item loop should stop instead of firing the rest of its requests.
+    /// account), so a per-item loop should stop instead of firing the rest of its requests.
     pub fn stops_batch(&self) -> bool {
         matches!(
             self,
@@ -310,7 +298,6 @@ impl ApiError {
                 Ok(b) if b.code.as_deref() == Some(FEATURE_NOT_ENTITLED_CODE) => {
                     Self::FeatureNotEntitled {
                         feature: ident(b.feature).unwrap_or_else(|| "unknown".to_string()),
-                        plan_id: ident(b.plan_id),
                     }
                 }
                 _ => Self::PermissionDenied(forbidden_hint(strip_duplicate_prefix(
@@ -334,7 +321,6 @@ impl ApiError {
                     used: q.and_then(|q| q.used),
                     limit: q.and_then(|q| q.limit),
                     requested: q.and_then(|q| q.requested),
-                    plan_id: ident(q.and_then(|q| q.plan_id.clone())).map(String::into_boxed_str),
                     window,
                     resets_at,
                 }
@@ -372,31 +358,26 @@ impl ApiError {
 }
 
 /// Text of [`ApiError::QuotaExceeded`]: names the limit, its window and reset time (UTC),
-/// separates "this batch is too big" from "you're at the limit" and "not in your plan", and
-/// always ends by pointing at `get_subscription_usage` and [`PLAN_CHANGE_HINT`]. Keeps the
+/// separates "this batch is too big" from "you're at the limit" and "not available", and
+/// always ends by pointing at `get_account_usage`. Keeps the
 /// `Quota exceeded:` prefix callers and tests match on.
 fn quota_message(
     resource_type: &str,
     used: Option<i64>,
     limit: Option<i64>,
     requested: Option<i64>,
-    plan_id: Option<&str>,
     window: Option<&str>,
     resets_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> String {
+    // The raw key is shown next to the label, except the one that names a tier.
     let what = match resource_label(resource_type) {
+        Some(label) if resource_type.starts_with("premium") => label.to_string(),
         Some(label) => format!("{label} ({resource_type})"),
         None => resource_type.to_string(),
     };
-    let on_plan = plan_id
-        .map(|p| format!(" on your {p} plan"))
-        .unwrap_or_default();
     let mut msg = format!("Quota exceeded: {what}");
     match (used, limit) {
-        (_, Some(0)) => msg.push_str(&format!(
-            " isn't included in your {} plan.",
-            plan_id.unwrap_or("current")
-        )),
+        (_, Some(0)) => msg.push_str(" isn't available for this account."),
         (Some(used), Some(limit)) => {
             let kind = match window {
                 Some("absolute") => "lifetime ",
@@ -408,13 +389,11 @@ fn quota_message(
                     let left = limit.saturating_sub(used);
                     msg.push_str(&format!(
                         " — this request needed {req}, but only {left} of the {kind}limit of {limit} \
-                         {} left ({used} used{on_plan}). Try a smaller batch (up to {left}).",
+                         {} left ({used} used). Try a smaller batch (up to {left}).",
                         if left == 1 { "is" } else { "are" },
                     ));
                 }
-                _ => msg.push_str(&format!(
-                    " — {kind}limit reached: {used} of {limit} used{on_plan}."
-                )),
+                _ => msg.push_str(&format!(" — {kind}limit reached: {used} of {limit} used.")),
             }
             match window {
                 Some("absolute") => msg.push_str(" This limit doesn't reset."),
@@ -427,10 +406,6 @@ fn quota_message(
             msg.push_str(match resource_type {
                 "catalogs_total" => " Deleting catalogs you no longer need frees room.",
                 "cards_total" => " Deleting cards you no longer need frees room.",
-                "youtube_drafts" => {
-                    " Link drafts reset daily; you can still build a YouTube catalog with \
-                     your own AI through these tools."
-                }
                 "cards_per_catalog" => {
                     " The limit applies to each catalog separately: put further cards in \
                      another catalog, or delete cards you no longer need from this one."
@@ -447,8 +422,7 @@ fn quota_message(
         }
         _ => msg.push_str(" limit reached (limit details unavailable)."),
     }
-    msg.push_str(" Call get_subscription_usage to see all your limits and usage. ");
-    msg.push_str(PLAN_CHANGE_HINT);
+    msg.push_str(" Call get_account_usage to see your limits and usage.");
     msg
 }
 
@@ -459,19 +433,10 @@ fn resets_at_ref(
     at.as_deref().copied()
 }
 
-/// Text of [`ApiError::FeatureNotEntitled`].
-fn feature_message(feature: &str, plan_id: Option<&str>) -> String {
-    let what = match feature_label(feature) {
-        Some(label) => format!("{label} ({feature})"),
-        None => feature.to_string(),
-    };
-    let plan = plan_id
-        .map(|p| format!("the {p} plan"))
-        .unwrap_or_else(|| "your current plan".to_string());
-    format!(
-        "Not included in your plan: {what} isn't available on {plan}. Call \
-         get_subscription_usage to see what your plan includes. {PLAN_CHANGE_HINT}"
-    )
+/// Text of [`ApiError::FeatureNotEntitled`]. The raw feature key is never shown.
+fn feature_message(feature: &str) -> String {
+    let what = feature_label(feature).unwrap_or("This function");
+    format!("Not available: {what} isn't available for this account.")
 }
 
 /// Redacts a redirect `Location` before it is echoed to the caller or written to logs — a
@@ -1011,75 +976,105 @@ mod tests {
         used: Option<i64>,
         limit: Option<i64>,
         requested: Option<i64>,
-        plan_id: Option<&str>,
         window: Option<&str>,
     ) -> String {
         let now = chrono::DateTime::parse_from_rfc3339("2026-10-26T13:45:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
         let resets_at = window.and_then(|w| next_reset(w, now));
-        quota_message(
-            resource_type,
-            used,
-            limit,
-            requested,
-            plan_id,
-            window,
-            resets_at,
-        )
+        quota_message(resource_type, used, limit, requested, window, resets_at)
+    }
+
+    #[tokio::test]
+    async fn test_quota_and_not_available_texts_are_neutral_even_with_plan_id() {
+        let mut texts = vec![ApiError::Unauthorized.to_string()];
+        for resource in [
+            "catalogs_total",
+            "cards_total",
+            "cards_per_catalog",
+            "tts_generations",
+            "premium_tts_generations",
+            "youtube_drafts",
+            "shared_catalogs",
+            "collaborators_per_catalog",
+        ] {
+            for (used, limit) in [(0, 0), (5, 5)] {
+                let body = serde_json::json!({
+                    "error": "quota_exceeded", "resource_type": resource, "used": used,
+                    "limit": limit, "requested": 1, "plan_id": "professional", "window": "monthly"
+                });
+                texts.push(from_status_body(429, Some(body)).await.to_string());
+            }
+        }
+        for feature in [
+            "catalog_share",
+            "premium_tts",
+            "youtube_workflow",
+            "ai_chat",
+            "new_premium_thing",
+        ] {
+            let body = serde_json::json!({
+                "error": "Forbidden", "code": "FEATURE_NOT_ENTITLED",
+                "feature": feature, "plan_id": "professional"
+            });
+            texts.push(from_status_body(403, Some(body)).await.to_string());
+        }
+        for t in texts {
+            let low = t.to_lowercase();
+            for word in [
+                "plan",
+                "subscription",
+                "upgrade",
+                "premium",
+                "paid",
+                "professional",
+                "youtube",
+            ] {
+                // The raw key `youtube_drafts` identifies the limit in a quota message.
+                let low = low.replace("(youtube_drafts)", "");
+                assert!(!low.contains(word), "{word}: {t}");
+            }
+        }
     }
 
     #[test]
-    fn test_error_texts_are_neutral() {
-        let q = ApiError::QuotaExceeded {
-            resource_type: "cards_total".into(),
-            used: Some(1),
-            limit: Some(1),
-            requested: None,
-            plan_id: None,
-            window: None,
-            resets_at: None,
-        }
-        .to_string();
-        assert!(q.ends_with(PLAN_CHANGE_HINT), "{q}");
-        assert!(
-            !q.contains("EngrAmo app"),
-            "no in-app plan management exists: {q}"
-        );
-        assert!(!q.to_lowercase().contains("upgrade"), "{q}");
+    fn test_feature_message_names_the_function_only() {
         let f = ApiError::FeatureNotEntitled {
-            feature: "ai_chat".into(),
-            plan_id: Some("free".into()),
+            feature: "catalog_share".into(),
         }
         .to_string();
-        assert!(!f.to_lowercase().contains("upgrade"), "{f}");
-        let u = ApiError::Unauthorized.to_string();
-        assert!(u.contains("Reconnect EngrAmo"), "{u}");
-        assert!(!u.contains("Check your ENGRAMO_API_TOKEN"), "{u}");
+        assert_eq!(
+            f,
+            "Not available: Catalog sharing isn't available for this account."
+        );
+        let f = ApiError::FeatureNotEntitled {
+            feature: "new_feature".into(),
+        }
+        .to_string();
+        assert_eq!(
+            f,
+            "Not available: This function isn't available for this account."
+        );
     }
 
     #[test]
-    fn test_quota_message_monthly_names_window_plan_and_reset() {
+    fn test_quota_message_monthly_names_window_and_reset() {
         let m = quota(
             "cards_total",
             Some(500),
             Some(500),
             Some(1),
-            Some("basic"),
             Some("monthly"),
         );
         assert!(
             m.starts_with("Quota exceeded: Cards (total) (cards_total)"),
             "{m}"
         );
-        assert!(
-            m.contains("monthly limit reached: 500 of 500 used on your basic plan."),
-            "{m}"
-        );
+        assert!(m.contains("monthly limit reached: 500 of 500 used."), "{m}");
         assert!(m.contains("It resets 2026-11-01 00:00 UTC."), "{m}");
         assert!(m.contains("Deleting cards you no longer need"), "{m}");
-        assert!(m.contains("Call get_subscription_usage"), "{m}");
-        assert!(m.ends_with(PLAN_CHANGE_HINT), "{m}");
+        assert!(m.contains("Call get_account_usage"), "{m}");
+        assert!(m.ends_with("see your limits and usage."), "{m}");
     }
 
     #[test]
@@ -1089,7 +1084,6 @@ mod tests {
             Some(20),
             Some(20),
             Some(1),
-            Some("free"),
             Some("daily"),
         );
         assert!(
@@ -1101,7 +1095,6 @@ mod tests {
             "translation_chunks",
             Some(20),
             Some(20),
-            None,
             None,
             Some("hourly"),
         );
@@ -1116,13 +1109,9 @@ mod tests {
             Some(5),
             Some(5),
             Some(1),
-            Some("free"),
             Some("absolute"),
         );
-        assert!(
-            m.contains("lifetime limit reached: 5 of 5 used on your free plan."),
-            "{m}"
-        );
+        assert!(m.contains("lifetime limit reached: 5 of 5 used."), "{m}");
         assert!(m.contains("This limit doesn't reset."), "{m}");
         assert!(m.contains("Deleting catalogs you no longer need"), "{m}");
         assert!(!m.contains("resets 20"), "{m}");
@@ -1135,7 +1124,6 @@ mod tests {
             Some(480),
             Some(500),
             Some(30),
-            Some("free"),
             Some("absolute"),
         );
         assert!(
@@ -1150,18 +1138,17 @@ mod tests {
     }
 
     #[test]
-    fn test_quota_message_limit_zero_is_not_included() {
+    fn test_quota_message_limit_zero_is_not_available() {
         let m = quota(
             "tts_generations",
             Some(0),
             Some(0),
             Some(1),
-            Some("free"),
             Some("monthly"),
         );
         assert!(
             m.contains(
-                "Text-to-speech generations (tts_generations) isn't included in your free plan."
+                "Text-to-speech generations (tts_generations) isn't available for this account."
             ),
             "{m}"
         );
@@ -1175,7 +1162,6 @@ mod tests {
             Some(100),
             Some(100),
             Some(1),
-            None,
             Some("absolute"),
         );
         assert!(m.contains("applies to each catalog separately"), "{m}");
@@ -1189,7 +1175,6 @@ mod tests {
             Some(4),
             Some(5),
             Some(3),
-            None,
             Some("absolute"),
         );
         assert!(m.contains("People per shared catalog"), "{m}");
@@ -1200,42 +1185,7 @@ mod tests {
         );
         assert!(m.contains("doesn't reset"), "{m}");
         assert!(!m.contains("resets 20"), "{m}");
-        assert!(m.ends_with(PLAN_CHANGE_HINT), "{m}");
-    }
-
-    #[test]
-    fn test_quota_message_youtube_catalogs_total_falls_back_to_generic() {
-        let m = quota(
-            "youtube_catalogs_total",
-            Some(3),
-            Some(3),
-            Some(1),
-            None,
-            Some("absolute"),
-        );
-        assert!(
-            m.starts_with("Quota exceeded: youtube_catalogs_total"),
-            "{m}"
-        );
-        assert!(!m.contains("YouTube clip"), "{m}");
-        assert!(m.ends_with(PLAN_CHANGE_HINT), "{m}");
-    }
-
-    #[test]
-    fn test_quota_message_youtube_drafts_hint() {
-        let m = quota(
-            "youtube_drafts",
-            Some(5),
-            Some(5),
-            Some(1),
-            None,
-            Some("daily"),
-        );
-        assert!(m.contains("Link drafts (youtube_drafts)"), "{m}");
-        assert!(m.contains("daily limit reached"), "{m}");
-        assert!(m.contains("Link drafts reset daily"), "{m}");
-        assert!(m.contains("your own AI"), "{m}");
-        assert!(m.ends_with(PLAN_CHANGE_HINT), "{m}");
+        assert!(m.ends_with("see your limits and usage."), "{m}");
     }
 
     #[test]
@@ -1245,26 +1195,25 @@ mod tests {
             Some(1),
             Some(1),
             Some(1),
-            None,
             Some("absolute"),
         );
         assert!(m.contains("Shared catalogs"), "{m}");
         assert!(m.contains("lifetime limit reached"), "{m}");
         assert!(m.contains("unshare_catalog removes everyone"), "{m}");
-        assert!(m.ends_with(PLAN_CHANGE_HINT), "{m}");
+        assert!(m.ends_with("see your limits and usage."), "{m}");
     }
 
     #[test]
     fn test_quota_message_without_details_never_shows_zero_over_zero() {
-        let m = quota("unknown", None, None, None, None, None);
+        let m = quota("unknown", None, None, None, None);
         assert!(
             m.starts_with("Quota exceeded: unknown limit reached (limit details unavailable)."),
             "{m}"
         );
         assert!(!m.contains("0/0") && !m.contains("0 of 0"), "{m}");
-        assert!(m.ends_with(PLAN_CHANGE_HINT), "{m}");
+        assert!(m.ends_with("see your limits and usage."), "{m}");
         // An old body with used/limit but no window: no reset sentence, still clear.
-        let m = quota("future_thing", Some(3), Some(3), None, None, None);
+        let m = quota("future_thing", Some(3), Some(3), None, None);
         assert!(
             m.starts_with("Quota exceeded: future_thing — limit reached: 3 of 3 used."),
             "{m}"
@@ -1273,38 +1222,11 @@ mod tests {
     }
 
     #[test]
-    fn test_feature_message_names_feature_and_plan() {
-        let f = ApiError::FeatureNotEntitled {
-            feature: "ai_chat".into(),
-            plan_id: Some("free".into()),
-        }
-        .to_string();
-        assert!(
-            f.starts_with(
-                "Not included in your plan: AI chat (ai_chat) isn't available on the free plan."
-            ),
-            "{f}"
-        );
-        assert!(f.contains("Call get_subscription_usage"), "{f}");
-        assert!(f.ends_with(PLAN_CHANGE_HINT), "{f}");
-        let f = ApiError::FeatureNotEntitled {
-            feature: "new_feature".into(),
-            plan_id: None,
-        }
-        .to_string();
-        assert!(
-            f.contains("new_feature isn't available on your current plan."),
-            "{f}"
-        );
-    }
-
-    #[test]
     fn test_stops_batch() {
         assert!(ApiError::Unauthorized.stops_batch());
         assert!(
             ApiError::FeatureNotEntitled {
                 feature: "ai_chat".into(),
-                plan_id: None
             }
             .stops_batch()
         );
@@ -1363,14 +1285,12 @@ mod tests {
                 used,
                 limit,
                 requested,
-                plan_id,
                 window,
                 resets_at,
             } => {
                 assert_eq!(resets_at, None, "absolute never resets");
                 assert_eq!(resource_type, "cards_total");
                 assert_eq!((used, limit, requested), (Some(100), Some(100), Some(5)));
-                assert_eq!(plan_id.as_deref(), Some("free"));
                 assert_eq!(window.as_deref(), Some("absolute"));
             }
             other => panic!("expected QuotaExceeded, got {other:?}"),
@@ -1390,7 +1310,6 @@ mod tests {
                 ApiError::QuotaExceeded {
                     used: Some(1),
                     window: None,
-                    plan_id: None,
                     ..
                 }
             ),
@@ -1429,13 +1348,11 @@ mod tests {
         match err {
             ApiError::QuotaExceeded {
                 resource_type,
-                plan_id,
                 window,
                 resets_at,
                 ..
             } => {
                 assert_eq!(resource_type, "unknown");
-                assert_eq!(plan_id, None);
                 assert_eq!(window.as_deref(), Some("monthly"));
                 assert!(resets_at.is_some(), "monthly window has a reset");
             }
@@ -1456,9 +1373,8 @@ mod tests {
         )
         .await;
         match &err {
-            ApiError::FeatureNotEntitled { feature, plan_id } => {
+            ApiError::FeatureNotEntitled { feature } => {
                 assert_eq!(feature, "ai_chat");
-                assert_eq!(plan_id.as_deref(), Some("free"));
             }
             other => panic!("expected FeatureNotEntitled, got {other:?}"),
         }
@@ -1476,22 +1392,21 @@ mod tests {
         )
         .await;
         match &err {
-            ApiError::FeatureNotEntitled { feature, plan_id } => {
+            ApiError::FeatureNotEntitled { feature } => {
                 assert_eq!(feature, "unknown");
-                assert_eq!(plan_id, &None);
             }
             other => panic!("expected FeatureNotEntitled, got {other:?}"),
         }
         let msg = err.to_string();
         assert!(!msg.contains('<') && !msg.contains('\n'), "{msg}");
-        assert!(msg.contains("your current plan"), "{msg}");
+        assert!(msg.contains("This function"), "{msg}");
         let err = from_status_body(
             403,
             Some(serde_json::json!({"code": "FEATURE_NOT_ENTITLED"})),
         )
         .await;
         assert!(
-            matches!(&err, ApiError::FeatureNotEntitled { feature, plan_id: None } if feature == "unknown"),
+            matches!(&err, ApiError::FeatureNotEntitled { feature } if feature == "unknown"),
             "{err:?}"
         );
     }
@@ -1528,7 +1443,6 @@ mod tests {
             Some(499),
             Some(500),
             Some(5),
-            None,
             Some("monthly"),
         );
         assert!(
@@ -1541,14 +1455,14 @@ mod tests {
 
     #[test]
     fn test_quota_message_unknown_window_and_partial_counts() {
-        let m = quota("cards_total", Some(3), Some(3), None, None, Some("weekly"));
+        let m = quota("cards_total", Some(3), Some(3), None, Some("weekly"));
         assert!(
             m.contains("Cards (total) (cards_total) — limit reached: 3 of 3 used."),
             "{m}"
         );
         assert!(!m.contains("weekly") && !m.contains("resets"), "{m}");
         for (used, limit) in [(Some(3), None), (None, Some(5))] {
-            let m = quota("cards_total", used, limit, None, None, None);
+            let m = quota("cards_total", used, limit, None, None);
             assert!(
                 m.contains("limit reached (limit details unavailable)."),
                 "{used:?}/{limit:?}: {m}"

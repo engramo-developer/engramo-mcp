@@ -9,13 +9,13 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::dto::{
-    AiChatRequest, AiChatResponseDto, CardAiBatchResultDto, CardAiRequest, CardDto, CatalogDto,
-    CatalogFilter, CatalogListQuery, CatalogWithCardsCreatedDto, CatalogWithCardsResponse,
-    CollaboratorDto, CreateCardRequest, CreateCatalogRequest, CreateCatalogWithCardsApiRequest,
-    CreateLearningPathRequest, FacetCountsDto, FilterSchemaDto, GlobalSearchResult,
-    LearningCardDto, LearningPathDetailDto, LearningPathDto, MeDto, MediaDto, PagedResponse,
-    PagedResponseWithCount, ShareCatalogRequest, UpdateCardRequest, UpdateCatalogRequest,
-    UpdateLearningPathRequest, UploadMediaResponseDto, UsageSummaryDto, UserSubscriptionDto,
+    CardAiBatchResultDto, CardAiRequest, CardDto, CatalogDto, CatalogFilter, CatalogListQuery,
+    CatalogWithCardsCreatedDto, CatalogWithCardsResponse, CollaboratorDto, CreateCardRequest,
+    CreateCatalogRequest, CreateCatalogWithCardsApiRequest, CreateLearningPathRequest,
+    FacetCountsDto, FilterSchemaDto, GlobalSearchResult, LearningCardDto, LearningPathDetailDto,
+    LearningPathDto, MeDto, MediaDto, PagedResponse, PagedResponseWithCount, ShareCatalogRequest,
+    UpdateCardRequest, UpdateCatalogRequest, UpdateLearningPathRequest, UploadMediaResponseDto,
+    UsageSummaryDto,
 };
 use crate::error::{ApiError, preview, read_bounded};
 
@@ -859,20 +859,16 @@ impl EngramoClient {
         self.get("/me").await
     }
 
-    // ── Subscription ──────────────────────────────────────────────────────────
-
-    pub async fn get_subscription(&self) -> Result<UserSubscriptionDto, ApiError> {
-        self.get("/me/subscription").await
-    }
+    // ── Usage ─────────────────────────────────────────────────────────────────
 
     pub async fn get_usage(&self) -> Result<UsageSummaryDto, ApiError> {
         self.get("/me/usage").await
     }
 
-    // ── Paid AI (feature-flagged) ────────────────────────────────────────────
+    // ── Server-side AI (feature-flagged) ────────────────────────────────────────────
 
     /// Fires server-side TTS generation for cards missing face audio.
-    /// Uses EngrAmo's paid AI — only registered when `ENGRAMO_ENABLE_PAID_AI` is on.
+    /// Uses EngrAmo's server-side AI — only registered when `ENGRAMO_ENABLE_PAID_AI` is on.
     /// The API accepts the request (202) and delivers audio asynchronously via
     /// callback; the response only confirms which cards were queued.
     pub async fn generate_tts_for_cards(
@@ -882,7 +878,7 @@ impl EngramoClient {
         self.post("/catalogs/tts", req).await
     }
 
-    /// Translates cards whose back text is empty, using EngrAmo's paid AI.
+    /// Translates cards whose back text is empty, using EngrAmo's server-side AI.
     pub async fn translate_cards(
         &self,
         req: &CardAiRequest,
@@ -890,7 +886,7 @@ impl EngramoClient {
         self.post("/catalogs/translate", req).await
     }
 
-    /// Fills in missing word-level dictionary entries on cards, using EngrAmo's paid AI.
+    /// Fills in missing word-level dictionary entries on cards, using EngrAmo's server-side AI.
     pub async fn generate_dictionary_for_cards(
         &self,
         req: &CardAiRequest,
@@ -898,13 +894,8 @@ impl EngramoClient {
         self.post("/catalogs/dictionary", req).await
     }
 
-    /// Sends a message to the EngrAmo AI agent (server-side LLM chat), using EngrAmo's paid AI.
-    pub async fn ai_agent_chat(&self, req: &AiChatRequest) -> Result<AiChatResponseDto, ApiError> {
-        self.post("/ai-agent", req).await
-    }
-
     /// Creates a new catalog from an uploaded ZIP/JSON content file, auto-translating
-    /// every card into `target_lang`. Uses EngrAmo's paid AI.
+    /// every card into `target_lang`. Uses EngrAmo's server-side AI.
     pub async fn translate_batch_import(
         &self,
         target_lang: &str,
@@ -2743,40 +2734,7 @@ mod tests {
         assert_eq!(result.cursor.as_deref(), Some("def"));
     }
 
-    // ── Subscription ──────────────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn test_get_subscription_success() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/me/subscription"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(crate::subscription::fixtures::subscription()),
-            )
-            .mount(&server)
-            .await;
-
-        let result = client(&server.uri()).get_subscription().await.unwrap();
-        assert_eq!(result.plan_id, "free");
-        assert_eq!(result.plan_name, "Free");
-        assert_eq!(result.features, vec!["api_token_create".to_string()]);
-        assert_eq!(result.pending_plan_id, None);
-    }
-
-    #[tokio::test]
-    async fn test_get_subscription_rejects_snake_case_shape() {
-        // The API sends camelCase; the old snake_case DTO silently read `plan_id: null`.
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/me/subscription"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"plan_id": "pro"})))
-            .mount(&server)
-            .await;
-
-        let err = client(&server.uri()).get_subscription().await.unwrap_err();
-        assert!(matches!(err, ApiError::Decode(_)), "{err:?}");
-    }
+    // ── Usage ──────────────────────────────────────────────────────────
 
     #[tokio::test]
     async fn test_get_usage_success() {
@@ -2784,13 +2742,12 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/me/usage"))
             .respond_with(
-                ResponseTemplate::new(200).set_body_json(crate::subscription::fixtures::usage()),
+                ResponseTemplate::new(200).set_body_json(crate::account::fixtures::usage()),
             )
             .mount(&server)
             .await;
 
         let result = client(&server.uri()).get_usage().await.unwrap();
-        assert_eq!(result.plan_id, "free");
         assert_eq!(result.usage.len(), 5);
         let per_catalog = &result.usage[1];
         assert_eq!(per_catalog.resource_type, "cards_per_catalog");
@@ -2806,7 +2763,7 @@ mod tests {
             .and(path("/me/usage"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_body_json(crate::subscription::fixtures::usage_before_windows()),
+                    .set_body_json(crate::account::fixtures::usage_before_windows()),
             )
             .mount(&server)
             .await;
@@ -2930,46 +2887,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.updated, 0);
-    }
-
-    #[tokio::test]
-    async fn test_ai_agent_chat_success() {
-        use crate::dto::AiChatRequest;
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/ai-agent"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "sessionId": mock_id(),
-                "text": "Here's your deck idea..."
-            })))
-            .mount(&server)
-            .await;
-
-        let req = AiChatRequest {
-            session_id: None,
-            message: "Make me a Spanish restaurant deck".to_string(),
-        };
-        let result = client(&server.uri()).ai_agent_chat(&req).await.unwrap();
-        assert_eq!(result.session_id, mock_id());
-        assert_eq!(result.text, "Here's your deck idea...");
-    }
-
-    #[tokio::test]
-    async fn test_ai_agent_chat_unauthorized() {
-        use crate::dto::AiChatRequest;
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/ai-agent"))
-            .respond_with(ResponseTemplate::new(401))
-            .mount(&server)
-            .await;
-
-        let req = AiChatRequest {
-            session_id: None,
-            message: "hi".to_string(),
-        };
-        let err = client(&server.uri()).ai_agent_chat(&req).await.unwrap_err();
-        assert!(matches!(err, ApiError::Unauthorized));
     }
 
     #[tokio::test]

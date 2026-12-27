@@ -1,5 +1,5 @@
-//! Feature-flagged tools that call EngrAmo's **paid, server-side AI** (TTS, translation,
-//! dictionary generation, AI-agent chat). Only registered when `ENGRAMO_ENABLE_PAID_AI`
+//! Feature-flagged tools that call EngrAmo's **server-side AI** (TTS, translation,
+//! dictionary generation). Only registered when `ENGRAMO_ENABLE_PAID_AI`
 //! is on — see `EngramoMcpServer::new`. The always-on `generate_*` tools in
 //! `tools/generate.rs` are bring-your-own-AI: the *caller* model does the generation and
 //! only persists the result, incurring no cost to EngrAmo.
@@ -12,7 +12,7 @@ use rmcp::{
 use serde::Deserialize;
 
 use crate::catalog_filters::{normalize_lang, with_filter_hint};
-use crate::dto::{AiChatRequest, CardAiRequest, CreateCatalogRequest};
+use crate::dto::{CardAiRequest, CreateCatalogRequest};
 use crate::error::ApiError;
 use crate::server::EngramoMcpServer;
 use crate::tools::catalogs::{ClassificationWrite, err_result, ok_json, parse_uuid};
@@ -30,16 +30,6 @@ pub struct CardAiToolParams {
     pub card_id: Option<String>,
     #[schemars(description = "BCP-47 language code, e.g. 'en', 'uk', 'es'.")]
     pub lang: String,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct AiAgentChatParams {
-    #[schemars(
-        description = "UUID of an existing chat session to continue. Omit to start a new session."
-    )]
-    pub session_id: Option<String>,
-    #[schemars(description = "Message to send to the EngrAmo AI agent.")]
-    pub message: String,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -98,7 +88,7 @@ impl EngramoMcpServer {
             open_world_hint = true
         ),
         description = "Generate server-side TTS audio for cards that have no face audio yet. \
-        USES ENGRAMO'S PAID AI — this consumes the account's TTS quota. \
+        Uses EngrAmo's server-side AI and counts towards the account's limits. \
         Provide exactly one of catalog_id or card_id. Audio is generated asynchronously; \
         this call only confirms which cards were queued."
     )]
@@ -135,9 +125,9 @@ impl EngramoMcpServer {
             open_world_hint = true
         ),
         description = "Translate cards whose back text is empty, into the given language. \
-        USES ENGRAMO'S PAID AI — this consumes the account's translation quota. \
+        Uses EngrAmo's server-side AI and counts towards the account's limits. \
         Provide exactly one of catalog_id or card_id. \
-        Prefer the free generate_card / generate_catalog_with_cards tools (translate it yourself) \
+        Prefer the generate_card / generate_catalog_with_cards tools (translate it yourself) \
         unless the caller explicitly wants EngrAmo to translate server-side."
     )]
     pub async fn translate_cards(
@@ -173,7 +163,7 @@ impl EngramoMcpServer {
             open_world_hint = true
         ),
         description = "Fill in missing word-level dictionary entries (word -> translation) on cards. \
-        USES ENGRAMO'S PAID AI — this consumes the account's translation quota. \
+        Uses EngrAmo's server-side AI and counts towards the account's limits. \
         Provide exactly one of catalog_id or card_id."
     )]
     pub async fn generate_dictionary_for_cards(
@@ -202,37 +192,6 @@ impl EngramoMcpServer {
     }
 
     #[tool(
-        title = "Chat with AI agent",
-        annotations(
-            title = "Chat with AI agent",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = false,
-            open_world_hint = true
-        ),
-        description = "Chat with EngrAmo's server-side AI agent (e.g. to draft a song- or \
-        vocabulary-based deck idea). USES ENGRAMO'S PAID AI — this consumes the account's \
-        AI-agent message quota."
-    )]
-    pub async fn ai_agent_chat(
-        &self,
-        Parameters(p): Parameters<AiAgentChatParams>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let session_id = match parse_optional_uuid(p.session_id.as_deref()) {
-            Ok(id) => id,
-            Err(e) => return Ok(err_result(e)),
-        };
-        let req = AiChatRequest {
-            session_id,
-            message: p.message,
-        };
-        Ok(match self.client.ai_agent_chat(&req).await {
-            Ok(resp) => ok_json(&resp),
-            Err(e) => err_result(e),
-        })
-    }
-
-    #[tool(
         title = "Translate batch import",
         annotations(
             title = "Translate batch import",
@@ -242,8 +201,8 @@ impl EngramoMcpServer {
             open_world_hint = true
         ),
         description = "Create a new catalog from an uploaded ZIP/JSON content file, auto-translating \
-        every card into target_lang. USES ENGRAMO'S PAID AI — this consumes the account's \
-        translation quota. Intended for bulk imports of pre-recorded audio + source text; most \
+        every card into target_lang. Uses EngrAmo's server-side AI and counts towards the \
+        account's limits. Intended for bulk imports of pre-recorded audio + source text; most \
         chat-driven deck creation should use generate_catalog_with_cards instead. The catalog's back \
         language defaults to target_lang; optional front_languages, back_languages, topics and \
         levels classify it (see get_catalog_filter_options)."
@@ -445,41 +404,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_ai_agent_chat_ok() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/ai-agent"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "sessionId": mock_id(),
-                "text": "Sure, here's a deck idea..."
-            })))
-            .mount(&server)
-            .await;
-
-        let result = make_server(&server.uri())
-            .ai_agent_chat(Parameters(AiAgentChatParams {
-                session_id: None,
-                message: "Make me a Spanish restaurant deck".to_string(),
-            }))
-            .await
-            .unwrap();
-        assert!(!result.is_error.unwrap_or(false));
-    }
-
-    #[tokio::test]
-    async fn test_ai_agent_chat_invalid_session_id() {
-        let server = MockServer::start().await;
-        let result = make_server(&server.uri())
-            .ai_agent_chat(Parameters(AiAgentChatParams {
-                session_id: Some("not-a-uuid".to_string()),
-                message: "hi".to_string(),
-            }))
-            .await
-            .unwrap();
-        assert!(result.is_error.unwrap_or(false));
-    }
-
-    #[tokio::test]
     async fn test_translate_batch_import_ok() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -616,7 +540,6 @@ mod tests {
         for p in [
             "/catalogs/tts",
             "/catalogs/dictionary",
-            "/ai-agent",
             "/catalogs/translate-batch-import/es",
         ] {
             Mock::given(method("POST"))
@@ -640,12 +563,6 @@ mod tests {
                 catalog_id: Some(mock_id().to_string()),
                 card_id: None,
                 lang: "es".to_string(),
-            }))
-            .await
-            .unwrap(),
-            s.ai_agent_chat(Parameters(AiAgentChatParams {
-                session_id: None,
-                message: "hi".to_string(),
             }))
             .await
             .unwrap(),

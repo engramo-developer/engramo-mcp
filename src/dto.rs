@@ -533,59 +533,6 @@ pub enum VisualType {
     Video,
 }
 
-/// A YouTube clip played on a card side — mirrors `engram-api`'s `YoutubeClip`.
-/// Times come from real captions (e.g. the `parse_youtube_captions` output); never invent them.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, schemars::JsonSchema)]
-pub struct YoutubeClip {
-    /// The 11-character YouTube video id (letters, digits, `_`, `-`), not the full URL.
-    #[serde(rename = "videoId")]
-    pub video_id: String,
-    /// Clip start in milliseconds from the video start (>= 0, less than `endMs`).
-    #[serde(rename = "startMs")]
-    pub start_ms: i64,
-    /// Clip end in milliseconds. The clip length (`endMs - startMs`) must be 500..=30000.
-    #[serde(rename = "endMs")]
-    pub end_ms: i64,
-}
-
-pub const YOUTUBE_CLIP_MIN_MS: i64 = 500;
-pub const YOUTUBE_CLIP_MAX_MS: i64 = 30_000;
-
-impl YoutubeClip {
-    /// Format-only checks mirroring the API's `YoutubeClip::validate`.
-    pub fn validate(&self) -> Result<(), String> {
-        let id_ok = self.video_id.len() == 11
-            && self
-                .video_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        if !id_ok {
-            let shown = if self.video_id.len() <= 32 {
-                format!("{:?}", self.video_id)
-            } else {
-                format!("a {}-byte string", self.video_id.len())
-            };
-            return Err(format!(
-                "youtube.videoId must be exactly 11 characters of A-Z, a-z, 0-9, '_' or '-' (got {shown})"
-            ));
-        }
-        if self.start_ms < 0 || self.start_ms >= self.end_ms {
-            return Err(format!(
-                "youtube.startMs must be >= 0 and less than endMs (got startMs={}, endMs={})",
-                self.start_ms, self.end_ms
-            ));
-        }
-        let len = self.end_ms - self.start_ms;
-        if !(YOUTUBE_CLIP_MIN_MS..=YOUTUBE_CLIP_MAX_MS).contains(&len) {
-            return Err(format!(
-                "youtube clip length must be between {YOUTUBE_CLIP_MIN_MS} and \
-                 {YOUTUBE_CLIP_MAX_MS} ms (got {len} ms)"
-            ));
-        }
-        Ok(())
-    }
-}
-
 /// Format-tagged markup for one card side (e.g. Markdown). Mirrors `engram-api`'s `Markup`.
 ///
 /// `format` is an open string, never a closed enum: a format this server has never heard of
@@ -643,12 +590,12 @@ pub struct CardContent {
     /// Required alongside `visual_id` — whether that asset is an image or a video.
     #[serde(rename = "visualType", skip_serializing_if = "Option::is_none")]
     pub visual_type: Option<VisualType>,
-    /// Optional YouTube clip played for this side (language cards: set on the face). Times
-    /// must come from real captions, never invented. Cannot be combined with `visualId`.
+    /// Read-only pass-through of a media attachment some stored cards carry, kept as raw JSON.
+    /// Writes that set it are refused, see `reject_card_youtube`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub youtube: Option<YoutubeClip>,
-    /// Response-only availability of the clip's video ("ok" | "unavailable"). Never send it:
-    /// the server clears it before any write.
+    #[schemars(skip)]
+    pub youtube: Option<serde_json::Value>,
+    /// Response-only companion of `youtube`; cleared before any write.
     #[serde(
         rename = "youtubeStatus",
         default,
@@ -664,22 +611,7 @@ pub struct CardContent {
     pub tts: Option<serde_json::Value>,
 }
 
-const YOUTUBE_WITH_VISUAL: &str = "a side with a youtube clip cannot also have visualId/visualType";
-
 impl CardContent {
-    /// Validates this side's `youtube` clip (if any) and the no-`visualId` rule. The error
-    /// is unprefixed; callers add the card index / side.
-    pub fn check_youtube(&self) -> Result<(), String> {
-        let Some(clip) = &self.youtube else {
-            return Ok(());
-        };
-        clip.validate()?;
-        if self.visual_id.is_some() || self.visual_type.is_some() {
-            return Err(YOUTUBE_WITH_VISUAL.to_string());
-        }
-        Ok(())
-    }
-
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -768,13 +700,6 @@ pub struct CardContentPatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub visual_type: Option<Option<VisualType>>,
-    /// YouTube clip; `null` removes it. Cannot be combined with `visualId`.
-    #[serde(
-        default,
-        deserialize_with = "double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub youtube: Option<Option<YoutubeClip>>,
     /// Unmodeled keys (e.g. stale or model-invented fields). Checked and cleared by
     /// `prepare_card_patch`; never forwarded upstream.
     #[serde(flatten, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -788,19 +713,6 @@ impl CardContentPatch {
             text: Some(text.into()),
             ..Self::default()
         }
-    }
-
-    /// A set `youtube` clip must be well-formed and the same patch must not also set
-    /// `visualId`/`visualType`. (Conflicts with the *stored* side are checked by the API.)
-    pub fn check_youtube(&self) -> Result<(), String> {
-        if let Some(Some(clip)) = &self.youtube {
-            clip.validate()?;
-            if matches!(self.visual_id, Some(Some(_))) || matches!(self.visual_type, Some(Some(_)))
-            {
-                return Err(YOUTUBE_WITH_VISUAL.to_string());
-            }
-        }
-        Ok(())
     }
 
     /// `visual_id` and `visual_type` must be both omitted, both set, or both `null`.
@@ -835,9 +747,9 @@ pub const QUIZ_TYPES: [&str; 7] = [
     "cloze",
     "match",
 ];
-/// Default per-card limits (the API's plan limits `max_quizzes_per_card` / `max_quiz_bytes_per_card`).
+/// Default per-card limits (the API's limits `max_quizzes_per_card` / `max_quiz_bytes_per_card`).
 pub const QUIZ_MAX_PER_CARD: usize = 10;
-/// Safety bound on quizzes rendered/analysed per card (DoS guard), well above any plan limit.
+/// Safety bound on quizzes rendered/analysed per card (DoS guard), well above any account limit.
 pub const QUIZ_RENDER_MAX: usize = 50;
 pub const QUIZ_MAX_BYTES_PER_CARD: usize = 64 * 1024;
 /// Options of a `single_choice` (exactly one correct) or `multi_choice` (at least one).
@@ -1080,7 +992,7 @@ fn cloze_gap_answers(prompt: &str) -> Vec<String> {
 }
 
 /// Cheap client-side guard for a card's author quizzes (the API stays authoritative): per-type
-/// fields, list lengths and per-field byte caps — schema-fixed rules only; plan-dependent
+/// fields, list lengths and per-field byte caps — schema-fixed rules only; account-dependent
 /// per-card limits (`QUIZ_MAX_PER_CARD`, `QUIZ_MAX_BYTES_PER_CARD`) are left to the API. Lets a
 /// batch fail before any request is made.
 pub fn check_quizzes(quizzes: &[AuthorQuiz]) -> Result<(), String> {
@@ -1625,56 +1537,16 @@ pub struct CardAiBatchResultDto {
     pub card_ids: Vec<Uuid>,
 }
 
-/// Request body for `POST /ai-agent`.
-#[derive(Debug, Serialize)]
-pub struct AiChatRequest {
-    #[serde(rename = "sessionId", skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<Uuid>,
-    pub message: String,
-}
+// ── Usage ─────────────────────────────────────────────────────────────────────
 
-/// Response body for `POST /ai-agent`.
-#[derive(Debug, Deserialize, Serialize)]
-pub struct AiChatResponseDto {
-    #[serde(rename = "sessionId")]
-    pub session_id: Uuid,
-    pub text: String,
-}
-
-// ── Subscription ──────────────────────────────────────────────────────────────
-
-/// Response of `GET /me/subscription` (camelCase on the wire). The plan's raw `limits` JSON
-/// is not read: `GET /me/usage` reports the same limits per resource, already merged with
-/// per-user overrides.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UserSubscriptionDto {
-    /// The currently effective plan (e.g. `free`, `basic`, `professional`, `payg`).
-    pub plan_id: String,
-    pub plan_name: String,
-    /// RFC 3339. When a pending/lapsed/deactivated plan is set, the dates describe that plan.
-    pub starts_at: String,
-    pub expires_at: Option<String>,
-    /// A paid plan whose window hasn't started yet (`plan_id` is still the effective one).
-    pub pending_plan_id: Option<String>,
-    /// The most recent paid plan, now expired.
-    pub lapsed_plan_id: Option<String>,
-    /// A plan still inside its dates but switched off server-side.
-    pub deactivated_plan_id: Option<String>,
-    /// Features the effective plan unlocks (e.g. `ai_chat`, `tts_generate`).
-    #[serde(default)]
-    pub features: Vec<String>,
-}
-
-/// Response of `GET /me/usage` (snake_case on the wire).
+/// Response of `GET /me/usage` (snake_case on the wire). Only the per-resource entries are read.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct UsageSummaryDto {
-    pub plan_id: String,
     pub usage: Vec<UsageEntryDto>,
 }
 
-/// One resource of `GET /me/usage`. `limit` is `-1` for unlimited and `0` for "not part of
-/// the plan". `window`, the `resets_at*` fields and `scope_id` are absent on API builds that
+/// One resource of `GET /me/usage`. `limit` is `-1` for unlimited and `0` for "not available
+/// to this account". `window`, the `resets_at*` fields and `scope_id` are absent on API builds that
 /// predate them, so they stay optional.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct UsageEntryDto {
@@ -1792,7 +1664,7 @@ mod tests {
             q(serde_json::json!({"type": "typed_answer", "prompt": " ", "answers": ["a"]}));
         assert!(check_quizzes(&empty_prompt).is_err());
         let many: Vec<AuthorQuiz> = (0..=QUIZ_MAX_PER_CARD).flat_map(|_| ok.clone()).collect();
-        // Plan-dependent count limits are the API's call, not the client's.
+        // Account-dependent count limits are the API's call, not the client's.
         assert!(check_quizzes(&many).is_ok());
     }
 
@@ -1882,149 +1754,19 @@ mod tests {
         assert_eq!(serde_json::to_value(&patch).unwrap(), serde_json::json!({}));
     }
 
-    fn clip(id: &str, start_ms: i64, end_ms: i64) -> YoutubeClip {
-        YoutubeClip {
-            video_id: id.to_string(),
-            start_ms,
-            end_ms,
-        }
-    }
-
     #[test]
-    fn test_youtube_clip_serde_round_trip_uses_camel_case() {
+    fn test_stored_youtube_attachment_passes_through_reads() {
         let c: CardContent = serde_json::from_value(serde_json::json!({
             "text": "hola",
             "youtube": {"videoId": "M7lc1UVf-VE", "startMs": 83200, "endMs": 86900},
             "youtubeStatus": "unavailable"
         }))
         .unwrap();
-        assert_eq!(c.youtube, Some(clip("M7lc1UVf-VE", 83_200, 86_900)));
-        assert_eq!(c.youtube_status.as_deref(), Some("unavailable"));
-        let v = serde_json::to_value(c.youtube.as_ref().unwrap()).unwrap();
-        assert_eq!(
-            v,
-            serde_json::json!({"videoId": "M7lc1UVf-VE", "startMs": 83200, "endMs": 86900})
-        );
-        // None is skipped entirely.
+        let v = serde_json::to_value(&c).unwrap();
+        assert_eq!(v["youtube"]["startMs"], 83_200);
+        assert_eq!(v["youtubeStatus"], "unavailable");
         let plain = serde_json::to_value(CardContent::plain("x")).unwrap();
         assert!(plain.get("youtube").is_none() && plain.get("youtubeStatus").is_none());
-    }
-
-    #[test]
-    fn test_youtube_clip_validation_rules() {
-        assert!(clip("abc_DEF-123", 0, 500).validate().is_ok());
-        assert!(clip("abc_DEF-123", 1000, 31_000).validate().is_ok());
-        for id in ["", "short", "twelve_chars", "bad id 1234", "ñññññññññññ"] {
-            assert!(
-                clip(id, 0, 1000)
-                    .validate()
-                    .unwrap_err()
-                    .contains("videoId")
-            );
-        }
-        assert!(
-            clip("abc_DEF-123", 1000, 1000)
-                .validate()
-                .unwrap_err()
-                .contains("startMs")
-        );
-        assert!(
-            clip("abc_DEF-123", 2000, 1000)
-                .validate()
-                .unwrap_err()
-                .contains("startMs")
-        );
-        assert!(
-            clip("abc_DEF-123", -1, 1000)
-                .validate()
-                .unwrap_err()
-                .contains("startMs")
-        );
-        assert!(
-            clip("abc_DEF-123", 0, 499)
-                .validate()
-                .unwrap_err()
-                .contains("length")
-        );
-        assert!(
-            clip("abc_DEF-123", 0, 30_001)
-                .validate()
-                .unwrap_err()
-                .contains("length")
-        );
-    }
-
-    #[test]
-    fn test_card_content_check_youtube_visual_type_only_and_invalid_clip() {
-        let mut c = CardContent::plain("x");
-        c.youtube = Some(clip("abc_DEF-123", 0, 1000));
-        c.visual_type = Some(VisualType::Video);
-        assert!(
-            c.check_youtube()
-                .unwrap_err()
-                .contains("visualId/visualType")
-        );
-        let mut c = CardContent::plain("x");
-        c.youtube = Some(clip("short", 0, 1000));
-        assert!(c.check_youtube().unwrap_err().contains("videoId"));
-    }
-
-    #[test]
-    fn test_card_content_patch_check_youtube_visual_type_operand() {
-        let p: CardContentPatch = serde_json::from_value(serde_json::json!({
-            "youtube": {"videoId": "M7lc1UVf-VE", "startMs": 0, "endMs": 1000},
-            "visualType": "image"
-        }))
-        .unwrap();
-        assert!(
-            p.check_youtube()
-                .unwrap_err()
-                .contains("visualId/visualType")
-        );
-    }
-
-    #[test]
-    fn test_youtube_clip_validate_truncates_oversized_video_id() {
-        let long = "x".repeat(5000);
-        let e = clip(&long, 0, 1000).validate().unwrap_err();
-        assert!(e.contains("5000-byte string"), "{e}");
-        assert!(e.len() < 300, "{}", e.len());
-    }
-
-    #[test]
-    fn test_card_content_check_youtube_rejects_visual() {
-        let mut c = CardContent::plain("x");
-        assert!(c.check_youtube().is_ok());
-        c.youtube = Some(clip("abc_DEF-123", 0, 1000));
-        assert!(c.check_youtube().is_ok());
-        c.visual_id = Some("00000000-0000-0000-0000-000000000001".into());
-        assert!(c.check_youtube().unwrap_err().contains("visualId"));
-    }
-
-    #[test]
-    fn test_card_content_patch_youtube_null_omitted_set() {
-        let parse =
-            |v: serde_json::Value| -> CardContentPatch { serde_json::from_value(v).unwrap() };
-        let omitted = parse(serde_json::json!({"text": "a"}));
-        assert!(omitted.youtube.is_none());
-        assert!(
-            serde_json::to_value(&omitted)
-                .unwrap()
-                .get("youtube")
-                .is_none()
-        );
-
-        let null = parse(serde_json::json!({"youtube": null}));
-        assert_eq!(null.youtube, Some(None));
-        assert_eq!(
-            serde_json::to_value(&null).unwrap(),
-            serde_json::json!({"youtube": null})
-        );
-
-        let set = parse(
-            serde_json::json!({"youtube": {"videoId": "abc_DEF-123", "startMs": 0, "endMs": 1000}}),
-        );
-        assert_eq!(set.youtube, Some(Some(clip("abc_DEF-123", 0, 1000))));
     }
 
     #[test]
@@ -2525,24 +2267,6 @@ mod tests {
         let resp: CardAiBatchResultDto = serde_json::from_str(json).unwrap();
         assert_eq!(resp.updated, 2);
         assert_eq!(resp.card_ids.len(), 1);
-    }
-
-    #[test]
-    fn test_ai_chat_request_serialization_omits_session_id_when_none() {
-        let req = AiChatRequest {
-            session_id: None,
-            message: "hello".to_string(),
-        };
-        let json = serde_json::to_string(&req).unwrap();
-        assert!(!json.contains("sessionId"));
-        assert!(json.contains("\"message\":\"hello\""));
-    }
-
-    #[test]
-    fn test_ai_chat_response_deserialization() {
-        let json = r#"{"sessionId":"00000000-0000-0000-0000-000000000001","text":"hi there"}"#;
-        let resp: AiChatResponseDto = serde_json::from_str(json).unwrap();
-        assert_eq!(resp.text, "hi there");
     }
 
     /// Regression for issue #39 follow-up (F7): a `CardCatalogRef` entry that omits `name`

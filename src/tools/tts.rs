@@ -28,7 +28,7 @@ use crate::tts::mp3::{AudioEncoder, Mp3Encoder};
 use crate::tts::{TtsEngine, TtsError, TtsRequest, check_lang, check_voice, suggested_wait_secs};
 
 /// Longest face text `generate_card_audio` will synthesize for a single card — matches
-/// engram-api's `PREMIUM_TTS_MAX_CHARS` for its paid TTS.
+/// engram-api's `PREMIUM_TTS_MAX_CHARS` for its server-side TTS.
 const MAX_TTS_CHARS: usize = 500;
 /// Most cards a single `generate_card_audio` call will process.
 const MAX_CARDS_PER_CALL: usize = 20;
@@ -643,7 +643,7 @@ impl EngramoMcpServer {
         description = "Generate spoken audio for the FACE side of up to 20 flashcards, upload \
         it to your EngrAmo media, and attach it to each card. Uses YOUR OWN locally-configured \
         TTS key (ENGRAMO_TTS_GEMINI_API_KEYS) — this spends your own Gemini quota, never \
-        EngrAmo's paid AI. Cards that already have face audio are skipped unless overwrite is \
+        EngrAmo's own AI. Cards that already have face audio are skipped unless overwrite is \
         true. When overwriting, current EngrAmo backends automatically delete the replaced \
         audio asset (if no other card or catalog references it); older backends may leave it \
         in list_media. This tool never deletes media itself — the replaced asset's id is \
