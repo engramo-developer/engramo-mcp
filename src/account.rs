@@ -29,7 +29,8 @@ pub fn resource_label(resource_type: &str) -> Option<&'static str> {
 }
 
 /// Limits of functions that the hosted server has no tool for; left out of the account view.
-const HIDDEN_RESOURCES: [&str; 3] = [
+const HIDDEN_RESOURCES: [&str; 4] = [
+    "youtube_catalogs_total",
     "youtube_drafts",
     "ai_agent_messages",
     "premium_tts_generations",
@@ -168,7 +169,8 @@ impl From<UsageEntryDto> for UsageView {
 
 /// Fetches `/me` and `/me/usage` concurrently and normalizes them. Left out: entries with
 /// nothing used and a limit of 0 (a function this account doesn't have), [`HIDDEN_RESOURCES`],
-/// and [`PAID_AI_RESOURCES`] unless `paid_ai_enabled`. Any failure fails the whole view — a
+/// types without a [`resource_label`] (newer than this build), and [`PAID_AI_RESOURCES`]
+/// unless `paid_ai_enabled`. Any failure fails the whole view — a
 /// partial answer about limits is worse than a clear error.
 pub async fn account_usage(
     client: &EngramoClient,
@@ -182,6 +184,7 @@ pub async fn account_usage(
             .into_iter()
             .filter(|e| e.limit != 0 || e.used != 0)
             .filter(|e| !HIDDEN_RESOURCES.contains(&e.resource_type.as_str()))
+            .filter(|e| resource_label(&e.resource_type).is_some())
             .filter(|e| paid_ai_enabled || !PAID_AI_RESOURCES.contains(&e.resource_type.as_str()))
             .map(Into::into)
             .collect(),
@@ -320,11 +323,7 @@ mod tests {
         assert_eq!(tr["hourly"]["remaining"], 16);
         assert_eq!(tr["hourly"]["resetsAt"], "2026-10-26T14:00:00Z");
 
-        assert_eq!(usage[3]["resource"], "future_thing");
-        assert_eq!(
-            usage[3]["label"], "future_thing",
-            "unknown types pass through"
-        );
+        assert_eq!(usage.len(), 3, "a type without a label is left out");
     }
 
     #[tokio::test]
@@ -453,6 +452,8 @@ mod tests {
                 "plan_id": "basic",
                 "usage": [
                     entry("youtube_drafts"),
+                    entry("youtube_catalogs_total"),
+                    entry("future_thing"),
                     entry("cards_total"),
                     entry("ai_agent_messages"),
                     entry("premium_tts_generations"),

@@ -2158,7 +2158,8 @@ impl EngramoMcpServer {
             get_catalog_filter_options). All four are optional. ",
             markup_hint!(),
             quizzes_hint!(),
-            " At most 200 cards per call; split larger sets into several calls."
+            " At most 200 cards per call; split larger sets into several calls. The account's \
+            cards-per-catalog limit can be lower: get_account_usage shows it."
         )
     )]
     pub async fn generate_catalog_with_cards(
@@ -2268,7 +2269,8 @@ impl EngramoMcpServer {
             {\"text\":\"gracias.\",\"style\":{\"bold\":true,\"fontColor\":\"#27AE60\"}}. ",
             markup_hint!(),
             quizzes_hint!(),
-            " At most 200 cards per call; split larger sets into several calls."
+            " At most 200 cards per call; split larger sets into several calls. The account's \
+            cards-per-catalog limit can be lower: get_account_usage shows it."
         )
     )]
     pub async fn generate_cards(
