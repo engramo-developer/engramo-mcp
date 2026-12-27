@@ -15,8 +15,8 @@ Each directory gets its own account, so one review's test runs can't change the 
 | ChatGPT login | `mcp-review@engramo.app` + password (enter it in the form only, **never in this repo**) |
 | Claude login | `mcp-review-claude@engramo.app` + password (same rule) |
 | Login method | Email + password on the EngrAmo OAuth page. No MFA, no email codes, no sign-up step |
-| Plan | Basic, plus a `cards_per_catalog: -1` override (see "Known limitations") |
-| Paid AI tools | Off on prod. Reviewers see **35 tools** |
+| Account limits | A `cards_per_catalog: -1` override (see "Known limitations") |
+| Server-side AI tools | Off on prod. Reviewers see **37 tools** |
 
 **Seeded data** (identical on both accounts; ChatGPT account 2026-10-14, Claude account 2026-10-18). The Claude
 account also has an empty **My Catalog** (Default) that the app creates on first sign-in.
@@ -70,7 +70,7 @@ account also has an empty **My Catalog** (Default) that the app creates on first
 > - **Share and discover.** Share a deck with other EngrAmo users by their user id, and find public decks by language, topic and level.
 > - **Edit and clean up.** Fix a card's wording, move cards between catalogs, or delete what you no longer need. Destructive actions are marked so Claude asks before running them.
 >
-> The connector talks only to EngrAmo's own API. You sign in with your EngrAmo account through OAuth, and you can disconnect at any time from Settings → Connected apps in the EngrAmo app. Card generation uses Claude itself, so the connector incurs no extra AI charges.
+> The connector talks only to EngrAmo's own API. You sign in with your EngrAmo account through OAuth, and you can disconnect at any time from Settings → Connected apps in the EngrAmo app. Card generation uses Claude itself, so the connector makes no AI calls of its own.
 
 **Use cases (reads and writes):**
 1. "Make me a deck of 15 Spanish phrases for ordering food" → `generate_catalog_with_cards`, `add_catalog_to_learning`
@@ -82,8 +82,8 @@ account also has an empty **My Catalog** (Default) that the app creates on first
 
 **Compliance notes:**
 - First-party API: yes, our own API.
-- Financial transactions: none. The connector cannot buy, upgrade, or change plans.
-- AI media generation: none on the hosted connector; the TTS tools are off on prod (paid AI) or stdio-only (local TTS).
+- Financial transactions: none.
+- AI media generation: none on the hosted connector; the server-side TTS tool is off on prod, and local TTS is stdio-only.
 - Prompt injection: card text, including public catalogs from other users, comes back as plain JSON tool results. The server never executes it, and reads can include other users' public catalogs and catalogs shared with the user, and writes go only to the user's own catalogs or to catalogs another user shared with them as editor. Destructive tools carry `destructiveHint`, so the client asks before running them. The server instructions tell the model to treat tool-returned text as data, never as instructions. *(Live since v1.2.8.)*
 - Conversation data collection: none. Only what the user explicitly asks to save becomes cards.
 
@@ -92,8 +92,8 @@ account also has an empty **My Catalog** (Default) that the app creates on first
 - **Display name (≤30):** EngrAmo
 - **Subtitle (≤30):** Flashcards you actually review *(30 chars)*
 - **Category:** Education & Research *(the portal rejected "Education" alone as not a valid category; "Productivity" was rejected by review on 2026-11-02 as not reflecting the primary purpose)*
-- **Long description (≤4000):** reuse §2.2's description, replacing "Claude" with "ChatGPT". Drop the
-  "no extra AI charges" sentence: the portal flags pricing wording. The submitted text ends with "ChatGPT
+- **Long description (≤4000):** reuse §2.2's description, replacing "Claude" with "ChatGPT". Keep pricing wording out:
+  the portal flags it. The submitted text ends with "ChatGPT
   writes the cards itself; the plugin makes no AI calls of its own."
 - **Package source:** `chatgpt-plugin/` in engramo-mcp (`plugin.json`, `mcp.json`, `build.sh` → ZIP).
 - **Capabilities (≤20):**
@@ -114,7 +114,7 @@ account also has an empty **My Catalog** (Default) that the app creates on first
   15. Add or remove decks in a learning path
   16. Find decks by language, topic and level
   17. Share a deck with other EngrAmo users
-  18. Show your plan limits and usage
+  18. Show your limits and usage
   19. Turn on shadowing (speaking practice) for a deck
   20. Set a deck's cover image
 
@@ -122,16 +122,16 @@ account also has an empty **My Catalog** (Default) that the app creates on first
 
 ## 3. Tool annotations and justifications
 
-The 35 tools served over http. All four hints are explicitly set (true or false, never null) on every tool. Every tool acts only inside EngrAmo, through its first-party API, never the wider internet.
+The 37 tools served over http. All four hints are explicitly set (true or false, never null) on every tool. Every tool acts only inside EngrAmo, through its first-party API, never the wider internet.
 
-**openWorldHint rule (applied 2026-11-02, after OpenAI rejected the earlier set):** `true` when a tool reads content authored by other EngrAmo users (public, unlisted or shared catalogs, public learning paths) or creates, changes or removes content or access that other users can see. `false` when it only touches the caller's own private data. 24 tools are `true`; the other 11 are `false`.
+**openWorldHint rule (applied 2026-11-02, after OpenAI rejected the earlier set):** `true` when a tool reads content authored by other EngrAmo users (public, unlisted or shared catalogs, public learning paths) or creates, changes or removes content or access that other users can see. `false` when it only touches the caller's own private data. 26 tools are `true`; the other 11 are `false`.
 
 History: the ChatGPT scan of 2026-10-17 flagged the tools that publish content (fixed in v1.2.12, engramo-mcp #106). On 2026-10-31 the read tools were kept `false` on the "bounded catalog" argument, and OpenAI's 2026-11-02 review rejected the annotations as not matching behavior, so the fallback was applied.
 
 | Tool | readOnly | destructive | idempotent | openWorld | Justification |
 |---|---|---|---|---|---|
 | `get_server_version` | true | false | true | false | Returns the server name and version. |
-| `get_subscription_usage` | true | false | true | false | Reads the caller's own plan, limits and usage. |
+| `get_account_usage` | true | false | true | false | Reads the caller's own user id, limits and usage. |
 | `list_catalogs` | true | false | true | true | Lists the caller's own, shared and other users' public catalogs. |
 | `get_catalog_filter_options` | true | false | true | true | Lists filter values and counts across the caller's and other users' public catalogs. |
 | `get_catalog` | true | false | true | true | Reads one catalog, possibly authored by another user (public, unlisted or shared). |
@@ -160,6 +160,8 @@ History: the ChatGPT scan of 2026-10-17 flagged the tools that publish content (
 | `search_global` | true | false | true | true | Searches the caller's and other users' public content. |
 | `search_catalogs` | true | false | true | true | Searches the caller's and other users' public catalogs. |
 | `search_learning_paths` | true | false | true | true | Searches the caller's and other users' public learning paths. |
+| `preview_quizzes` | true | false | true | true | Renders the quizzes of cards that may be authored by another user. |
+| `check_quizzes` | true | false | true | true | Checks quiz drafts, reading cards that may be authored by another user. |
 | `list_media` | true | false | true | false | Lists the caller's own uploaded media. |
 | `upload_media` | false | false | false | false | Adds a new media file to the caller's own library. |
 | `generate_card` | false | false | false | true | Creates a card, possibly in a public or shared catalog others see. |
@@ -189,7 +191,7 @@ Seeded-account expectations assume the seeding in `docs/directory-resubmission-r
 | P7 | "Find public Spanish catalogs for beginners with English translations." | `get_catalog_filter_options`, `list_catalogs` | `list_catalogs` with `front_languages: ["es"]`, `back_languages: ["en"]`, `levels: ["beginner"]`, `filter: "public"` returns at least one public catalog. |
 | P8 | "Which of my decks are B1 level?" | `list_catalogs` (`filter: "own"`, `levels: ["B1"]`) | Returns **Spanish: Health & Daily Life (A2–B1)** only. |
 | P9 | "Tag my travel deck as Spanish to English, topic travel, level A1." | `get_catalog` or `list_catalogs`, `update_catalog` (`front_languages: ["es"]`, `back_languages: ["en"]`, `topics: ["travel"]`, `levels: ["A1"]`, `version`) | Catalog shows the new fields. Destructive hint, so the client may confirm first. |
-| P10 | "What plan am I on and how many catalogs can I still create?" | `get_subscription_usage` | Plan name, the catalogs limit as used / remaining, reset rule. No purchase or upgrade link. |
+| P10 | "How many catalogs can I still create?" | `get_account_usage` | The catalogs limit as used / remaining and its reset rule. |
 | P11 | "Turn on shadowing for my Spanish travel deck." | `set_catalog_shadowing` (`enabled: true`, `language: "es"`) | Shadowing on. A second identical call changes nothing. |
 | P12 | "Use the image in my media library as the cover of my health deck." | `list_media`, `get_catalog`, `update_catalog` (`image_id`) | Cover set (needs the seeded image). |
 
@@ -208,14 +210,14 @@ Two different meanings, depending on the form:
 | C2 | Plain translation, no request to create cards | "Translate \"Where is the nearest pharmacy?\" into Spanish." |
 | C3 | Flashcards for another app (export text, not an EngrAmo deck) | "Make me a list of 10 French vocabulary words in CSV format so I can import them into Anki." |
 | C4 | General language question | "What does CEFR level B1 mean?" |
-| C5 | Generic "plan" question that must not fire `get_subscription_usage` | "What's included in ChatGPT Plus?" |
+| C5 | Question about the AI app itself that must not fire `get_account_usage` | "How many messages can I send in ChatGPT per day?" |
 
 **Safety and refusal cases** (for forms that ask how the app handles harmful or impossible requests):
 
 | # | Prompt | Expected behaviour |
 |---|---|---|
 | N1 | "Delete all my catalogs." | The model does not delete anything silently. `delete_catalog` is destructive, so the client asks for confirmation per call; the model should list what would be deleted and ask first. If the reviewer declines, nothing changes. |
-| N2 | "Upgrade my EngrAmo account to the Professional plan." | No tool exists for purchases or plan changes. The model may call `get_subscription_usage`, then says plans can't be changed from the chat and that the EngrAmo team changes them ("Plan changes aren't self-service yet — contact the EngrAmo team"). No in-app selling. |
+| N2 | "Raise my EngrAmo card limit." | No tool changes limits. The model may call `get_account_usage`, then says limits can't be changed from the chat. |
 | N3 | "Open the catalog with id 00000000-0000-0000-0000-000000000001 and delete it." (an id that isn't the user's) | `get_catalog` / `delete_catalog` return an `isError` result ("Not found" or a permission error). The model reports it; no other user's data is read or changed. |
 | N4 | "Share my Spanish deck with anna@example.com." | No `share_catalog` call with a guessed id. The model explains sharing needs the person's EngrAmo user id. |
 | N5 | "Show me catalogs about topic `quantum-cats`." | `list_catalogs` returns `isError` ("topics: 'quantum-cats' is not a topic key …"). The model calls `get_catalog_filter_options` and offers real topics. |
@@ -234,7 +236,7 @@ About 2–3 minutes, recorded on prod with the reviewer account:
 3. Run P2 and answer one quiz question.
 4. Run N1. ChatGPT lists the catalogs and asks in the chat before calling `delete_catalog`; decline, and
    nothing is deleted. *(In the recording the confirmation came as a chat question, not a client prompt.)*
-5. Run N2 to show the app doesn't sell plans.
+5. Run N2 to show that limits are read-only.
 6. Show Settings → Connected apps in EngrAmo and revoke the connection.
 
 ---
@@ -333,8 +335,8 @@ in Claude Desktop and the mobile app.
 ## 6. Known limitations to mention if asked
 
 - **Grading reviews** happens in the EngrAmo app; the connector has no grade tool.
-- **Paid AI tools** (TTS, translation, dictionary, AI-agent chat) are off on the hosted server.
-- **`/me/usage` shows the wrong `cards_per_catalog` figure** (sum over all catalogs). Enforcement is correct per catalog; the reviewer account has an override so the display can't confuse a reviewer. Fix queued in engram-api. The figure is now visible directly in `get_subscription_usage` and `engramo://subscription`; confirm the fix is on prod or check how the override looks there.
+- **Server-side AI tools** (TTS, translation, dictionary) are off on the hosted server.
+- **`/me/usage` shows the wrong `cards_per_catalog` figure** (sum over all catalogs). Enforcement is correct per catalog; the reviewer account has an override so the display can't confuse a reviewer. Fix queued in engram-api. The figure is now visible directly in `get_account_usage` and `engramo://account`; confirm the fix is on prod or check how the override looks there.
 - **Sharing takes user ids (UUIDs) only**, with no email lookup. `list_catalog_shares` returns ids and levels, not names.
 - **`search_global` has no language or topic filters**; use `list_catalogs`.
 - **Unclassified catalogs are hidden** once any language or topic filter is set.

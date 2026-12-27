@@ -33,9 +33,9 @@ Claude guarda las dos claves en el almacenamiento seguro de tu ordenador (el Lla
 Abre un **Chat** nuevo (la extensión no funciona en el modo Code de Claude) y pega:
 
 ```text
-Comprueba mi conexión con EngrAmo: llama a get_server_version, list_tts_voices y get_subscription_usage.
-Dime con palabras sencillas la versión del servidor, si el audio está listo (y la voz por defecto), mi
-plan y cuántas tarjetas puedo crear todavía. Si alguna llamada falla, explica por qué y cómo arreglarlo.
+Comprueba mi conexión con EngrAmo: llama a get_server_version, list_tts_voices y get_account_usage.
+Dime con palabras sencillas la versión del servidor, si el audio está listo (y la voz por defecto), mis
+límites y cuántas tarjetas puedo crear todavía. Si alguna llamada falla, explica por qué y cómo arreglarlo.
 ```
 
 Cuando Claude pida permiso para usar EngrAmo, haz clic en **Allow** (Permitir). Debería decir que el audio

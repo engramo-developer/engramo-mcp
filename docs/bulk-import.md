@@ -4,9 +4,7 @@ For adding a lot of cards with their own audio/images at once (e.g. a full langu
 with a pronunciation clip per card) — more efficient and more reliable than calling `upload_media`
 once per file through a chat client. This is a **direct API recipe**, not an MCP tool: it needs
 real file access (a terminal, a script, or an agentic CLI like Claude Code that can read local
-files and run `curl`), not a JSON-RPC tool-call argument. It's the same endpoint EngrAmo's own
-YouTube pipeline uses in production — see `engram-youtube/modules/engram_client.py` for a complete
-reference implementation.
+files and run `curl`), not a JSON-RPC tool-call argument.
 
 ## The endpoint
 
@@ -87,9 +85,3 @@ you want confirmation.
 
 If you just have text content (no audio/images), `content_file` can be a plain `.json` file with
 the same `[{orderNumber, face, back}]` array and no `audioFileName`/etc. fields — no zip needed.
-
-## Reference implementation
-
-`engram-youtube/modules/engram_client.py`'s `upload_to_engram_catalog()` builds exactly this shape
-in Python (zipping generated TTS audio segments + a face/back index) and is a working example to
-copy from if scripting this yourself.

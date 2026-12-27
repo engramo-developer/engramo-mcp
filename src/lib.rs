@@ -1,3 +1,4 @@
+pub mod account;
 pub mod catalog_filters;
 pub mod client;
 pub mod config;
@@ -9,9 +10,7 @@ pub mod prompts;
 pub mod quiz_preview;
 pub mod resources;
 pub mod server;
-pub mod subscription;
 pub mod tools;
 pub mod tts;
 pub mod version;
 pub mod well_known;
-pub mod youtube;

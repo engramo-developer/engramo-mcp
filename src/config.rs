@@ -38,8 +38,8 @@ pub struct McpConfig {
     /// [`Redacted`] so it can never reach a log line through a `?`-sigil
     /// tracing field or a `{:?}` format — see `error_reporting::ErrorReportingLayer`.
     pub api_token: Option<Redacted<String>>,
-    /// Whether the paid-AI tool router (TTS, translation, dictionary, AI-agent
-    /// chat) is registered. Loaded from `ENGRAMO_ENABLE_PAID_AI` (default `false`).
+    /// Whether the paid-AI tool router (TTS, translation, dictionary) is
+    /// registered. Loaded from `ENGRAMO_ENABLE_PAID_AI` (default `false`).
     pub paid_ai_enabled: bool,
     /// This server's own canonical public URL (e.g. `https://mcp.engramo.app`),
     /// used only by `http` mode's `.well-known/oauth-protected-resource` route

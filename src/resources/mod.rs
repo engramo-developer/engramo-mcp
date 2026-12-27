@@ -9,7 +9,7 @@
 //!   engramo://learning/due          — due cards for today (card_id, face_text)
 //!   engramo://learning/stats        — learning stats (due_count, total_count)
 //!   engramo://learning-paths        — all learning paths (id, name)
-//!   engramo://subscription          — userId, plan, limits and usage (= get_subscription_usage)
+//!   engramo://account               — userId, limits and usage (= get_account_usage)
 //!   engramo://catalog-filters       — allowed topics, levels, language codes and limits for
 //!                                     catalog front/back languages (static view, no counts)
 
@@ -33,7 +33,7 @@ pub const URI_CATALOGS: &str = "engramo://catalogs";
 pub const URI_DUE: &str = "engramo://learning/due";
 pub const URI_STATS: &str = "engramo://learning/stats";
 pub const URI_LEARNING_PATHS: &str = "engramo://learning-paths";
-pub const URI_SUBSCRIPTION: &str = "engramo://subscription";
+pub const URI_ACCOUNT: &str = "engramo://account";
 pub const URI_CATALOG_FILTERS: &str = "engramo://catalog-filters";
 
 // ── Card schema document ──────────────────────────────────────────────────────
@@ -54,19 +54,9 @@ CardContent fields:
   visualId     UUID       Optional. A media_id from `upload_media` for an image/video. Requires
                           `visualType` alongside it. Never fabricate a UUID here.
   visualType   String     Required if `visualId` is set. \"image\" or \"video\".
-  youtube      Clip       Optional. A YouTube clip played for this side (language cards: put it
-                          on the face). Shape: {\"videoId\": \"<11 chars>\", \"startMs\": int,
-                          \"endMs\": int}. Rules: videoId is exactly 11 chars of A-Z a-z 0-9 _ -;
-                          0 <= startMs < endMs; 500 <= endMs - startMs <= 30000 (ms); a side with
-                          `youtube` must NOT also have `visualId`. The times must come from real
-                          captions (the video's SRT/VTT/transcript) - never invent them.
-                          Catalogs holding a clip count toward `catalogs_total` like any catalog.
-  youtubeStatus String    RESPONSE-ONLY (\"ok\" | \"unavailable\"), returned with a clip by
-                          get_card. Never send it; it is ignored and cleared before any write.
 
 Updating a card (update_card): face/back are per-key patches. Omitted keys keep their stored
-value; `null` clears a key (audioId, visualId+visualType together, dictionary, richText, style,
-youtube);
+value; `null` clears a key (audioId, visualId+visualType together, dictionary, richText, style);
 a value replaces it. Changing `text` without `richText` drops the stored formatting.
 visualId and visualType must be set together or cleared together.
 
@@ -137,10 +127,9 @@ Markup rules:
       browser without confirmation: use descriptive link text that matches the destination and
       link only to trustworthy pages.
   R9. Media links: an `https:` link to an audio file (.mp3 .m4a .aac .ogg .oga .opus .wav .flac)
-      plays on the card; a video file (.mp4 .m4v .mov; prefer .mp4 H.264, never .webm) or a
-      YouTube link opens a player. At most 10 per side. Give each a short label:
-      [Madrid](https://example.org/a.mp3). YouTube `t=` (or `start=`) and `end=` set the range:
-      https://youtu.be/<11-char-id>?t=42&end=50. Only link to media the user may share.
+      plays on the card; a video file (.mp4 .m4v .mov; prefer .mp4 H.264, never .webm)
+      opens a player. At most 10 per side. Give each a short label:
+      [Madrid](https://example.org/a.mp3). Only link to media the user may share.
       Any other https: link is a tappable link; http:, mailto: and # links are shown as their text.
   R10. Images: upload the image first with `upload_media`, take the returned media id and write
       ![short alt](media:<id>) (the 36-char hyphenated uuid, any case). ALWAYS give a meaningful
@@ -239,22 +228,7 @@ invent a UUID; only use one actually returned by `upload_media`.
   \"back\": { \"text\": \"Could you bring me a coffee with milk, please?\" }
 }
 
-=== Example 5: Language card with a YouTube clip ===
-The face plays the 3.7 s clip of the video where this line is spoken. startMs/endMs come from
-the video's captions, never guessed. The clip is on the face only; the back is plain text.
-
-{
-  \"face\": {
-    \"text\": \"¿Me puede traer la cuenta, por favor?\",
-    \"youtube\": { \"videoId\": \"M7lc1UVf-VE\", \"startMs\": 83200, \"endMs\": 86900 },
-    \"dictionary\": { \"cuenta\": \"рахунок\", \"traer\": \"принести\" }
-  },
-  \"back\": { \"text\": \"Could you bring me the bill, please?\" }
-}
-
-To remove a clip later: update_card with face {\"youtube\": null}.
-
-=== Example 6: Markdown code card (R6: language-tagged fence; R7: text sent, no richText) ===
+=== Example 5: Markdown code card (R6: language-tagged fence; R7: text sent, no richText) ===
 {
   \"face\": { \"text\": \"Build a list of squares\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
     \"source\": \"**List comprehension**: squares of 0..9?\" } },
@@ -262,29 +236,29 @@ To remove a clip later: update_card with face {\"youtube\": null}.
     \"source\": \"```python\\nsquares = [x * x for x in range(10)]\\n```\\n\\nReads left to right: *expression*, then `for`.\" } }
 }
 
-=== Example 7: Markdown list card ===
+=== Example 6: Markdown list card ===
 {
   \"face\": { \"text\": \"Rust ownership rules\" },
   \"back\": { \"text\": \"rules\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
     \"source\": \"**Ownership rules**\\n\\n- each value has one owner\\n- one owner at a time\\n- the value is dropped when the owner goes out of scope\" } }
 }
 
-=== Example 8: Markdown table card ===
+=== Example 7: Markdown table card ===
 {
   \"face\": { \"text\": \"Ser vs estar\" },
   \"back\": { \"text\": \"table\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
     \"source\": \"| | ser | estar |\\n|---|---|---|\\n| use | identity, origin | state, location |\\n| example | Soy de Kyiv | Estoy en casa |\" } }
 }
 
-=== Example 9: Markdown card with media links (R9) ===
-Audio files play on the card; the YouTube link opens a player on seconds 42-50.
+=== Example 8: Markdown card with media links (R9) ===
+Audio files play on the card.
 {
   \"face\": { \"text\": \"¿Qué tal?\" },
   \"back\": { \"text\": \"media\", \"markup\": { \"format\": \"markdown\", \"formatVersion\": 1,
-    \"source\": \"**¿Qué tal?**\\n\\n- [Madrid](https://example.org/audio/que-tal-es.mp3)\\n- [Mexico City](https://example.org/audio/que-tal-mx.m4a)\\n\\nIn a film scene: [watch](https://youtu.be/aBcDeFgHiJk?t=42&end=50)\" } }
+    \"source\": \"**¿Qué tal?**\\n\\n- [Madrid](https://example.org/audio/que-tal-es.mp3)\\n- [Mexico City](https://example.org/audio/que-tal-mx.m4a)\" } }
 }
 
-=== Example 10: Markdown card with an uploaded image and a link (R10) ===
+=== Example 9: Markdown card with an uploaded image and a link (R10) ===
 upload_media returned the id; the image shows as a chip, the https link is tappable.
 {
   \"face\": { \"text\": \"Sagrada Familia\" },
@@ -350,7 +324,7 @@ characters, no `::` and no `}}`; the hint is optional, one line of at most 60 ch
 A gap cannot hold another gap. A prompt needs 1 to 10 gaps. A literal `{{c1::` cannot be written
 in a cloze quiz (there is no escape). A malformed gap is a 400 QUIZ_INVALID on quizzes[i].prompt.
 
-Limits per card: at most 10 quizzes and 64 KiB of quizzes in total (a plan may set other limits;
+Limits per card: at most 10 quizzes and 64 KiB of quizzes in total (an account may have other limits;
 the error names them). A violation is a 400 QUIZ_INVALID whose message starts with the path of the
 bad field, e.g. quizzes[1].options. Fix that field and retry; do not retry the same payload.
 
@@ -498,8 +472,8 @@ pub fn list_all() -> ListResourcesResult {
             URI_CARD_SCHEMA,
             "Card Schema & Examples",
             "CardContent JSON schema with validation rules (richText R1-R5, Markdown markup R6-R10 \
-             and its error codes) and 10 annotated examples (simple, rich-text styled, \
-             language-learning with dictionary, user-supplied audio, YouTube clip, Markdown \
+             and its error codes) and 9 annotated examples (simple, rich-text styled, \
+             language-learning with dictionary, user-supplied audio, Markdown \
              code/list/table/media/image) and the author `quizzes` (single_choice, multi_choice, \
              true_false, typed_answer, cloze, order, match: shapes, limits, how to write hard options). \
              Read this before creating cards to avoid richText validation failures.",
@@ -530,10 +504,11 @@ pub fn list_all() -> ListResourcesResult {
             "application/json",
         ),
         make_resource(
-            URI_SUBSCRIPTION,
-            "Subscription",
-            "Your userId, plan and features, and every limit with used / remaining and when it resets \
-             (same view as the get_subscription_usage tool).",
+            URI_ACCOUNT,
+            "Account",
+            "Your userId and each limit that applies to the account, with used / remaining and \
+             when it resets (same view as the get_account_usage tool). A limit that isn't listed \
+             is not available to this account or has no tool here; it does not mean unlimited.",
             "application/json",
         ),
         make_resource(
@@ -551,6 +526,7 @@ pub fn list_all() -> ListResourcesResult {
 
 pub async fn read(
     client: &EngramoClient,
+    paid_ai_enabled: bool,
     params: ReadResourceRequestParams,
 ) -> Result<ReadResourceResult, rmcp::model::ErrorData> {
     match params.uri.as_str() {
@@ -559,7 +535,7 @@ pub async fn read(
         URI_DUE => fetch_as_result(read_due(client).await, params.uri),
         URI_STATS => fetch_as_result(read_stats(client).await, params.uri),
         URI_LEARNING_PATHS => fetch_as_result(read_learning_paths(client).await, params.uri),
-        URI_SUBSCRIPTION => fetch_as_result(read_subscription(client).await, params.uri),
+        URI_ACCOUNT => fetch_as_result(read_account(client, paid_ai_enabled).await, params.uri),
         URI_CATALOG_FILTERS => fetch_as_result(read_catalog_filters(client).await, params.uri),
         other => Err(rmcp::model::ErrorData::invalid_params(
             format!("Unknown resource URI: {other}"),
@@ -718,8 +694,8 @@ async fn read_learning_paths(client: &EngramoClient) -> Result<String, ApiError>
     Ok(serde_json::to_string(&summaries).unwrap_or_default())
 }
 
-async fn read_subscription(client: &EngramoClient) -> Result<String, ApiError> {
-    let view = crate::subscription::subscription_usage(client).await?;
+async fn read_account(client: &EngramoClient, paid_ai_enabled: bool) -> Result<String, ApiError> {
+    let view = crate::account::account_usage(client, paid_ai_enabled).await?;
     Ok(serde_json::to_string(&view).unwrap_or_default())
 }
 
@@ -770,7 +746,7 @@ mod tests {
         assert!(uris.contains(&URI_DUE));
         assert!(uris.contains(&URI_STATS));
         assert!(uris.contains(&URI_LEARNING_PATHS));
-        assert!(uris.contains(&URI_SUBSCRIPTION));
+        assert!(uris.contains(&URI_ACCOUNT));
     }
 
     #[test]
@@ -791,28 +767,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_card_schema_documents_youtube_clip() {
-        for needle in [
-            "youtube",
-            "videoId",
-            "startMs",
-            "endMs",
-            "youtubeStatus",
-            "RESPONSE-ONLY",
-            "never invent",
-            "500 <= endMs - startMs <= 30000",
-        ] {
-            assert!(CARD_SCHEMA_DOC.contains(needle), "missing {needle}");
-        }
-    }
-
     #[tokio::test]
     async fn test_read_card_schema_contains_examples() {
         let client = EngramoClient::new("http://localhost:9999", "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CARD_SCHEMA))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CARD_SCHEMA),
+        )
+        .await
+        .unwrap();
         assert_eq!(result.contents.len(), 1);
         if let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] {
             assert!(text.contains("richText"), "{text}");
@@ -833,9 +797,13 @@ mod tests {
     #[tokio::test]
     async fn test_read_card_schema_documents_update_patch_semantics() {
         let client = EngramoClient::new("http://localhost:9999", "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CARD_SCHEMA))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CARD_SCHEMA),
+        )
+        .await
+        .unwrap();
         if let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] {
             assert!(text.contains("update_card"), "{text}");
             assert!(text.contains("Omitted keys keep"), "{text}");
@@ -852,9 +820,13 @@ mod tests {
     #[tokio::test]
     async fn test_read_card_schema_documents_markup_rules_and_examples() {
         let client = EngramoClient::new("http://localhost:9999", "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CARD_SCHEMA))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CARD_SCHEMA),
+        )
+        .await
+        .unwrap();
         let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] else {
             panic!("expected text resource contents");
         };
@@ -874,7 +846,6 @@ mod tests {
         assert!(text.contains("tappable"), "{text}");
         assert!(!text.contains("not tappable"), "{text}");
         assert!(text.contains("R9. Media links"), "{text}");
-        assert!(text.contains("end="), "{text}");
         // HTML allow-list and fence languages.
         for t in [
             "<b>",
@@ -900,7 +871,7 @@ mod tests {
             assert!(text.contains(code), "{code} missing: {text}");
         }
         // Five markup examples: code, list, table, media, image.
-        for n in 6..=10 {
+        for n in 5..=9 {
             assert!(
                 text.contains(&format!("=== Example {n}: Markdown")),
                 "{n}: {text}"
@@ -908,7 +879,6 @@ mod tests {
         }
         assert!(text.contains("```python"), "{text}");
         assert!(text.contains("|---|---|---|"), "{text}");
-        assert!(text.contains("https://youtu.be/"), "{text}");
         assert!(
             text.contains("](media:3f2b8c1e-9a4d-4e57-8b21-6c0d5e7f1a90)"),
             "{text}"
@@ -944,9 +914,13 @@ mod tests {
     #[tokio::test]
     async fn test_read_card_schema_lists_all_span_style_fields() {
         let client = EngramoClient::new("http://localhost:9999", "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CARD_SCHEMA))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CARD_SCHEMA),
+        )
+        .await
+        .unwrap();
         if let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] {
             for f in [
                 "bold",
@@ -991,9 +965,13 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOG_FILTERS))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CATALOG_FILTERS),
+        )
+        .await
+        .unwrap();
         let v: serde_json::Value = serde_json::from_str(resource_text(&result)).unwrap();
         assert_eq!(v["topics"][0]["key"], "medicine");
         assert!(v["topics"][0].get("count").is_none(), "{v}");
@@ -1019,9 +997,13 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let err = read(&client, ReadResourceRequestParams::new(URI_CATALOG_FILTERS))
-            .await
-            .unwrap_err();
+        let err = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CATALOG_FILTERS),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
     }
 
@@ -1029,7 +1011,7 @@ mod tests {
     async fn test_read_unknown_uri_returns_invalid_params() {
         let client = EngramoClient::new("http://localhost:9999", "tok");
         let params = ReadResourceRequestParams::new("engramo://unknown");
-        let err = read(&client, params).await.unwrap_err();
+        let err = read(&client, false, params).await.unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     }
 
@@ -1052,7 +1034,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         if let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] {
@@ -1077,7 +1059,7 @@ mod tests {
             .mount(&server)
             .await;
         let client = EngramoClient::new(server.uri(), "tok");
-        read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         let mut filters: Vec<String> = server
@@ -1113,7 +1095,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         assert_eq!(result.contents.len(), 1);
@@ -1143,7 +1125,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_STATS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_STATS))
             .await
             .unwrap();
         if let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] {
@@ -1167,7 +1149,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let err = read(&client, ReadResourceRequestParams::new(URI_DUE))
+        let err = read(&client, false, ReadResourceRequestParams::new(URI_DUE))
             .await
             .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
@@ -1208,7 +1190,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         let text = resource_text(&result);
@@ -1242,7 +1224,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         assert_eq!(resource_text(&result), "[]");
@@ -1267,7 +1249,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         assert_eq!(resource_text(&result), "[]");
@@ -1302,7 +1284,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         let items: Vec<serde_json::Value> = serde_json::from_str(resource_text(&result)).unwrap();
@@ -1334,7 +1316,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let err = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let err = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
@@ -1368,9 +1350,13 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_LEARNING_PATHS))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_LEARNING_PATHS),
+        )
+        .await
+        .unwrap();
         let text = resource_text(&result);
         assert!(text.contains("FirstPath"), "{text}");
         assert!(text.contains("SecondPath"), "{text}");
@@ -1391,9 +1377,13 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_LEARNING_PATHS))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_LEARNING_PATHS),
+        )
+        .await
+        .unwrap();
         assert_eq!(resource_text(&result), "[]");
         let requests = server.received_requests().await.unwrap_or_default();
         assert_eq!(requests.len(), RESOURCE_MAX_PAGES);
@@ -1422,7 +1412,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_DUE))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_DUE))
             .await
             .unwrap();
         let text = resource_text(&result);
@@ -1450,7 +1440,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let err = read(&client, ReadResourceRequestParams::new(URI_DUE))
+        let err = read(&client, false, ReadResourceRequestParams::new(URI_DUE))
             .await
             .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
@@ -1474,47 +1464,49 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_LEARNING_PATHS))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_LEARNING_PATHS),
+        )
+        .await
+        .unwrap();
         assert_eq!(result.contents.len(), 1);
         let text = resource_text(&result);
         assert!(text.contains("Path 1"), "{text}");
     }
 
     #[tokio::test]
-    async fn test_read_subscription_ok() {
+    async fn test_read_account_ok() {
         let server = wiremock::MockServer::start().await;
-        crate::subscription::fixtures::mount_account(&server).await;
+        crate::account::fixtures::mount_account(&server).await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_SUBSCRIPTION))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_ACCOUNT))
             .await
             .unwrap();
         assert_eq!(result.contents.len(), 1);
         let v: serde_json::Value = serde_json::from_str(resource_text(&result)).unwrap();
-        // Same normalized view as the get_subscription_usage tool.
-        let tool = crate::subscription::subscription_usage(&client)
-            .await
-            .unwrap();
+        // Same normalized view as the get_account_usage tool.
+        let tool = crate::account::account_usage(&client, false).await.unwrap();
         assert_eq!(v, serde_json::to_value(tool).unwrap());
-        assert_eq!(v["userId"], crate::subscription::fixtures::USER_ID);
-        assert_eq!(v["plan"]["id"], "free");
+        assert_eq!(v["userId"], crate::account::fixtures::USER_ID);
+        assert!(v.get("plan").is_none());
     }
 
     #[tokio::test]
-    async fn test_read_subscription_api_error_returns_internal_error() {
+    async fn test_read_account_api_error_returns_internal_error() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/me/subscription"))
+            .and(path("/me/usage"))
             .respond_with(ResponseTemplate::new(500))
             .mount(&server)
             .await;
-        crate::subscription::fixtures::mount_account(&server).await;
+        crate::account::fixtures::mount_account(&server).await;
         let client = EngramoClient::new(server.uri(), "tok");
-        let err = read(&client, ReadResourceRequestParams::new(URI_SUBSCRIPTION))
+        let err = read(&client, false, ReadResourceRequestParams::new(URI_ACCOUNT))
             .await
             .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);

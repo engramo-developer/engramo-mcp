@@ -21,7 +21,7 @@ Apply this checklist to the target. Surface real issues, not stylistic noise. Se
 - [ ] Every params struct derives `schemars::JsonSchema` + `Deserialize`, with doc comments on fields
 - [ ] Paid-AI tools live only in the `#[tool_router(router = paid_ai_tools_router)]` block in `src/tools/ai.rs` and are
       summed in by `EngramoMcpServer::new()` only when `ENGRAMO_ENABLE_PAID_AI` is on — never registered unconditionally
-- [ ] Bring-your-own-AI tools (`src/tools/generate.rs`) never call a paid server-side AI endpoint
+- [ ] Bring-your-own-AI tools (`src/tools/generate.rs`) never call a server-side AI endpoint
 
 ### Rich text (R1–R5)
 - [ ] `normalize_card_content` (`src/server.rs`) runs before every card create **and** update

@@ -1,3 +1,5 @@
+> Note: `get_account_usage` (`engramo://account`) has since replaced `get_subscription_usage` (`engramo://subscription`); the text below is kept as designed.
+
 # TDD: Catalog filters in MCP (front/back language, topics, levels, tags)
 
 Status: **implemented** — PR #126 (2026-10-31), released in v1.3.0. Was: designed, not started (2026-10-31).

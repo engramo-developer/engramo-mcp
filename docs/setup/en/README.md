@@ -49,8 +49,6 @@ restaurant. Put the Spanish phrase on the front and the English meaning on the b
 
 More ready-to-paste ideas: [prompt examples](../../prompt-examples.md).
 
-Cards from a YouTube video, with ready-to-paste prompts: [YouTube decks](youtube.md).
-
 Quizzes on your cards, with ready-to-paste prompts: [quizzes](quizzes.md).
 
 ## Stop using EngrAmo in an app

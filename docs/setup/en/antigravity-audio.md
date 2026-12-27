@@ -66,9 +66,9 @@ More ideas: [prompt examples](../../prompt-examples.md).
 After an update, or if something stops working, paste:
 
 ```text
-Check my EngrAmo connection: call get_server_version, list_tts_voices and get_subscription_usage.
+Check my EngrAmo connection: call get_server_version, list_tts_voices and get_account_usage.
 Tell me in plain words the server version, whether card audio is ready (and the default voice), my
-plan, and how many cards I can still create. If any call fails, explain why and how to fix it.
+limits, and how many cards I can still create. If any call fails, explain why and how to fix it.
 ```
 
 ## Troubleshooting

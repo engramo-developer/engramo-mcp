@@ -1,3 +1,5 @@
+> Note: `get_account_usage` (`engramo://account`) has since replaced `get_subscription_usage` (`engramo://subscription`); the text below is kept as designed.
+
 # TDD: List engramo-mcp in public MCP directories (Claude, ChatGPT, MCP Registry, Antigravity)
 
 > **Status (2026-12-14):** done for Claude, ChatGPT and the MCP Registry; Antigravity is next.

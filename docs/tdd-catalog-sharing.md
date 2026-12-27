@@ -1,3 +1,5 @@
+> Note: `get_account_usage` (`engramo://account`) has since replaced `get_subscription_usage` (`engramo://subscription`); the text below is kept as designed.
+
 # TDD: Share a catalog with other users via MCP
 
 **Status (2026-12-02):** implemented — PR #120 (2026-10-26), released in v1.2.14. Was: approved 2026-10-26 (§10), phase 1a implemented; the §8 table is the in-flight snapshot.

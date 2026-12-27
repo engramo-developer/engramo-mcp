@@ -22,7 +22,7 @@ Permite que la aplicación de tu ordenador use tu cuenta de EngrAmo.
 ## 2. Clave de API de Gemini (gratis)
 
 Permite que la aplicación cree el audio de las tarjetas con las voces de Google. Es gratis, y el audio usa
-tu propia cuota de Google, no tu plan de EngrAmo.
+tu propia cuota de Google, no tus límites de EngrAmo.
 
 1. Abre <https://aistudio.google.com/apikey> e inicia sesión con una cuenta de Google.
 2. Si te lo pide, acepta las condiciones.

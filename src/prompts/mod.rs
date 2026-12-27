@@ -4,14 +4,11 @@
 //!   review_session      — guided spaced-repetition review (show card → wait → reveal → grade)
 //!   create_flashcard    — generate a high-quality flashcard for a topic
 //!   create_language_deck — generate a styled, translated, dictionary-annotated language deck
-//!   create_youtube_deck — turn a YouTube video's captions into a deck of playable clip cards
 //!   add_quizzes         — walk a catalog card by card and write author quizzes for each card
 //!   review_quizzes      — review the saved quizzes of a card or catalog and fix the weak ones
 //!   explain_card        — explain a specific card in depth
 //!   study_plan          — build a structured study plan from available catalogs
 
-use crate::tools::generate::MAX_BATCH_CARDS;
-use crate::tools::youtube::YOUTUBE_CARD_SHAPE;
 use rmcp::model::{
     ErrorData, GetPromptRequestParams, GetPromptResult, ListPromptsResult, Prompt, PromptArgument,
     PromptMessage, Role,
@@ -22,7 +19,6 @@ use rmcp::model::{
 pub const PROMPT_REVIEW_SESSION: &str = "review_session";
 pub const PROMPT_CREATE_FLASHCARD: &str = "create_flashcard";
 pub const PROMPT_CREATE_LANGUAGE_DECK: &str = "create_language_deck";
-pub const PROMPT_CREATE_YOUTUBE_DECK: &str = "create_youtube_deck";
 pub const PROMPT_ADD_QUIZZES: &str = "add_quizzes";
 pub const PROMPT_REVIEW_QUIZZES: &str = "review_quizzes";
 pub const PROMPT_EXPLAIN_CARD: &str = "explain_card";
@@ -57,8 +53,8 @@ pub fn list_all() -> ListPromptsResult {
             PROMPT_CREATE_LANGUAGE_DECK,
             Some("Create a deck of language-learning flashcards: source-language sentences with \
                   key words highlighted and translated (dictionary), a translated back side, and \
-                  one consistent style reused across the whole deck. No paid AI — you (the calling \
-                  model) do the translation yourself; audio is bring-your-own via upload_media."),
+                  one consistent style reused across the whole deck. Your AI assistant writes the cards; \
+                  EngrAmo makes no AI calls for this; audio is bring-your-own via upload_media."),
             Some(vec![
                 PromptArgument::new("topic")
                     .with_description("The theme for the deck, e.g. 'ordering coffee', 'past tense verbs'")
@@ -78,34 +74,12 @@ pub fn list_all() -> ListPromptsResult {
             ]),
         ),
         Prompt::new(
-            PROMPT_CREATE_YOUTUBE_DECK,
-            Some("Turn a YouTube video into a deck of language-learning clip cards: get timed captions, \
-                  let the user pick which lines to keep, translate them yourself, and create a private \
-                  catalog where each card plays its clip. No paid AI; times are never invented."),
-            Some(vec![
-                PromptArgument::new("video")
-                    .with_description("YouTube video URL or 11-character video id")
-                    .with_required(true),
-                PromptArgument::new("from")
-                    .with_description("Optional start of the range to use, e.g. '1:30'")
-                    .with_required(false),
-                PromptArgument::new("to")
-                    .with_description("Optional end of the range to use, e.g. '4:00'")
-                    .with_required(false),
-                PromptArgument::new("front_language")
-                    .with_description("Language spoken in the video, e.g. 'Spanish' (optional; ask if unknown)")
-                    .with_required(false),
-                PromptArgument::new("back_language")
-                    .with_description("Language to translate into, e.g. 'English' (optional; ask if unknown)")
-                    .with_required(false),
-            ]),
-        ),
-        Prompt::new(
             PROMPT_ADD_QUIZZES,
             Some("Walk a catalog card by card and write author quizzes for each card: hard, plausible \
                   options for short language cards (they replace the automatic quizzes), only the facts \
                   worth testing (at most 4) for knowledge cards; also multi-select, true/false, fill-in-the-blanks and \
-                  matching quizzes. Works on cards you already have; no paid AI."),
+                  matching quizzes. Works on cards you already have; your AI \
+                  assistant writes the quizzes and EngrAmo makes no AI calls for this."),
             Some(vec![
                 PromptArgument::new("catalog_id")
                     .with_description("UUID of the catalog whose cards get quizzes")
@@ -116,7 +90,8 @@ pub fn list_all() -> ListPromptsResult {
             PROMPT_REVIEW_QUIZZES,
             Some("Review the saved author quizzes of a card or a catalog: show each quiz as the \
                   learner sees it, judge it against the rubric R1-R6, propose keep / rewrite / \
-                  delete, and change nothing until you approve. No paid AI."),
+                  delete, and change nothing until you approve. Your AI \
+                  assistant does the review; EngrAmo makes no AI calls for this."),
             Some(vec![
                 PromptArgument::new("card_id")
                     .with_description("UUID of one card to review (give card_id or catalog_id; card_id wins if both are given)")
@@ -177,16 +152,6 @@ pub fn get(params: GetPromptRequestParams) -> Result<GetPromptResult, ErrorData>
                 &target_lang,
                 &count,
                 catalog_id.as_deref(),
-            ))
-        }
-        PROMPT_CREATE_YOUTUBE_DECK => {
-            let video = get_arg("video").unwrap_or_else(|| "<video>".to_string());
-            Ok(create_youtube_deck(
-                &video,
-                get_arg("from").as_deref(),
-                get_arg("to").as_deref(),
-                get_arg("front_language").as_deref(),
-                get_arg("back_language").as_deref(),
             ))
         }
         PROMPT_ADD_QUIZZES => {
@@ -310,7 +275,8 @@ fn create_language_deck(
              user-supplied-audio pattern referenced below.\n\
              \n\
              For EACH card:\n\
-             1. Write a natural face sentence/phrase in {source_lang}.\n\
+             1. Write a natural face sentence/phrase of your own in {source_lang} about the topic (or \
+                use text the user wrote or may use).\n\
              2. Highlight 1-4 key words with `rich_text` — bold + fontColor \"#27AE60\" (green) — \
                 and add each highlighted word to `face.dictionary`, translated into {target_lang}.\n\
              3. Translate the full sentence into {target_lang} for `back.text`. If a grammar \
@@ -324,8 +290,8 @@ fn create_language_deck(
              \n\
              {catalog_line}\n\
              \n\
-             No paid AI is used anywhere in this flow — you do the translation and dictionary \
-             yourself. Audio and a catalog cover image are optional and fully bring-your-own: if \
+             Your AI assistant writes the cards; EngrAmo makes no AI calls for this — you do the \
+             translation and dictionary yourself. Audio and a catalog cover image are optional and fully bring-your-own: if \
              the user already has a recording or an image, call `upload_media` first and set \
              `audio_id`/`visual_id` (cards) or `image_id` (catalog) to the returned `media_id` \
              before your final generate call — never fabricate a UUID. If they don't have media \
@@ -335,90 +301,6 @@ fn create_language_deck(
              Optionally offer harder practice afterwards: the `add_quizzes` prompt writes author \
              `quizzes` with hard, plausible options for these short cards (they replace the \
              automatic quizzes)."
-    ))])
-}
-
-fn create_youtube_deck(
-    video: &str,
-    from: Option<&str>,
-    to: Option<&str>,
-    front_language: Option<&str>,
-    back_language: Option<&str>,
-) -> GetPromptResult {
-    let front = front_language.unwrap_or("the video's language (ask the user if unclear)");
-    let back = back_language.unwrap_or("the user's language (ask if unclear)");
-    let range = match (from, to) {
-        (None, None) => "No time range was given: use the whole video.".to_owned(),
-        (f, t) => format!(
-            "The user wants only this range: from {} to {}. Pass it as `from`/`to` to \
-             `parse_youtube_captions`.",
-            f.unwrap_or("the start"),
-            t.unwrap_or("the end")
-        ),
-    };
-    GetPromptResult::new(vec![user_msg(format!(
-        "Create a language-learning deck from a YouTube video; every card plays its own clip.\n\
-         \n\
-         **Video:** {video}\n\
-         **Video language (card fronts):** {front}\n\
-         **Translate into (card backs):** {back}\n\
-         {range}\n\
-         \n\
-         Follow these steps in order:\n\
-         \n\
-         1. **Captions.** If you can watch this YouTube video yourself, write SRT captions for it \
-            following these rules: they must match the AUDIO exactly and timing accuracy matters \
-            most (they will be cut into clips). (a) Transcribe exactly what is said, word for \
-            word, in the video's language, with correct spelling, accents and punctuation; do not \
-            translate, summarise or correct. (b) One cue = one short line or phrase (about 2-6 \
-            seconds, max 10 words), split at natural pauses, never mid-word. (c) Cue start = when the \
-            first word becomes audible; cue end = when the last word finishes, \
-            not when the next line begins. (d) Cues never overlap; leave gaps for silence or \
-            instrumental parts. (e) No cues for instrumental parts, applause, audience talk or sound \
-            tags like [Music]. (f) Millisecond precision `HH:MM:SS,mmm --> HH:MM:SS,mmm`; re-listen to \
-            any line you are unsure about. (g) Cover the whole video, start to end. \
-            If you cannot or will not transcribe this video, or you \
-            are unsure of the timing, or you cannot watch it, ask the user to paste captions (SRT, VTT, or text copied from YouTube's \
-            'Show transcript' panel). Never invent captions or times.\n\
-         2. **Parse.** Call `parse_youtube_captions` with the video and the captions (pass \
-            `from`/`to` if the user named a range). Clip times come only from this tool: never estimate, invent, round or shift \
-            times. Every start/end you show or send must be copied from a clip. To join adjacent \
-            clips (a full line or phrase), use the first clip's startMs and the last clip's \
-            endMs and join their texts; a joined clip must stay within 30 s (30000 ms), so if it would be longer keep the clips separate. For bigger pieces re-run the parse with `split: \"sentence\"`, \
-            for smaller `split: \"line\"`. A clip cannot be split below caption resolution: if the \
-            user wants a smaller piece, say so and offer the nearest clips.\n\
-         3. **Select (always, before translating).** Show the clips as `#index  m:ss-m:ss  text`; \
-            for long lists, page them or group by minute. After joining, show the joined times exactly as \
-            computed from the tool's values. Leave out clips that are only music, applause or \
-            silence; make one card per line or phrase (join caption fragments into the full \
-            line). Ask which to keep: \"all\", numbers or \
-            ranges (\"1-12, 20, 31-40\"), a time range, or a wish (then propose a selection and \
-            let the user confirm). Only the selected clips go forward.\n\
-         4. **Translate.** You may fix obvious speech-recognition errors and add punctuation/capitalization \
-            in a clip's text (same words, same order); never change times when editing text. For each \
-            selected clip, translate its text into {back} yourself and write \
-            a word-level dictionary (lowercased source word -> translation; see the \
-            `engramo://card-schema` resource for the dictionary shape). For long selections work in \
-            chunks.\n\
-         5. **Create.** Call `generate_youtube_catalog` with the video, a short catalog name, \
-            `front_language` / `back_language` as ISO 639-1 codes, and the selected clips \
-            (`start_ms`, `end_ms`, `text`, `translation`, `dictionary`, and optionally `rich_text` / \
-            `translation_rich_text` spans to highlight key words: they must partition `text` / \
-            `translation` exactly). At most {MAX_BATCH_CARDS} clips per call; \
-            for more, create the catalog with the first {MAX_BATCH_CARDS}, then call `generate_cards` on the new \
-            catalog with the same face/back shape ({YOUTUBE_CARD_SHAPE}).\n\
-         6. **Report** the catalog's short id and card count, and suggest opening it in the app.\n\
-         \n\
-         Rules: (a) For a joined clip, `text` is the joined caption text of exactly those clips (only \
-         obvious recognition errors fixed, same words in the same order): never substitute the \
-         official/textbook wording or drop words the clip plays. (b) Always use \
-         `generate_youtube_catalog` for YouTube decks; never fall back to generate_catalog_with_cards. \
-         If a call fails, fix the named field and retry. (c) Auto-captions break lines mid-phrase, so \
-         joined clips can only follow clip boundaries: offer per-line or per-phrase cards, not whole \
-         paragraphs, and say so if the user asks for bigger pieces.\n\
-         \n\
-         No paid AI is used anywhere in this flow: you do the captions (if you can watch the video), \
-         translation and dictionary yourself."
     ))])
 }
 
@@ -592,9 +474,9 @@ mod tests {
     }
 
     #[test]
-    fn test_list_all_returns_eight_prompts() {
+    fn test_list_all_returns_seven_prompts() {
         let result = list_all();
-        assert_eq!(result.prompts.len(), 8);
+        assert_eq!(result.prompts.len(), 7);
         assert!(
             result
                 .prompts
@@ -605,7 +487,6 @@ mod tests {
         assert!(names.contains(&PROMPT_REVIEW_SESSION));
         assert!(names.contains(&PROMPT_CREATE_FLASHCARD));
         assert!(names.contains(&PROMPT_CREATE_LANGUAGE_DECK));
-        assert!(names.contains(&PROMPT_CREATE_YOUTUBE_DECK));
         assert!(names.contains(&PROMPT_EXPLAIN_CARD));
         assert!(names.contains(&PROMPT_STUDY_PLAN));
         assert!(names.contains(&PROMPT_ADD_QUIZZES));
@@ -835,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn test_create_language_deck_mentions_upload_media_for_audio_no_paid_ai() {
+    fn test_create_language_deck_mentions_upload_media_for_audio_and_no_engramo_ai() {
         let params =
             GetPromptRequestParams::new(PROMPT_CREATE_LANGUAGE_DECK).with_arguments(args(&[
                 ("topic", "verbs"),
@@ -845,7 +726,7 @@ mod tests {
         let result = get(params).unwrap();
         if let ContentBlock::Text(TextContent { text, .. }) = &result.messages[0].content {
             assert!(text.contains("upload_media"), "{text}");
-            assert!(text.contains("No paid AI"), "{text}");
+            assert!(text.contains("EngrAmo makes no AI calls"), "{text}");
             assert!(!text.contains("generate_card_audio"), "{text}");
             assert!(!text.contains("prompt-examples"), "{text}");
             assert!(
@@ -855,122 +736,6 @@ mod tests {
         } else {
             panic!("expected text content");
         }
-    }
-
-    #[test]
-    fn test_create_youtube_deck_mentions_optional_rich_text_spans() {
-        let text = youtube_deck_text(&[("video", "dQw4w9WgXcQ")]);
-        for anchor in [
-            "`rich_text`",
-            "`translation_rich_text`",
-            "partition `text` / `translation` exactly",
-            "back: text + richText",
-        ] {
-            assert!(text.contains(anchor), "missing {anchor}: {text}");
-        }
-    }
-
-    fn youtube_deck_text(pairs: &[(&str, &str)]) -> String {
-        let params =
-            GetPromptRequestParams::new(PROMPT_CREATE_YOUTUBE_DECK).with_arguments(args(pairs));
-        let result = get(params).unwrap();
-        match &result.messages[0].content {
-            ContentBlock::Text(TextContent { text, .. }) => text.clone(),
-            _ => panic!("expected text content"),
-        }
-    }
-
-    #[test]
-    fn test_create_youtube_deck_has_steps_rules_and_tools() {
-        let text = youtube_deck_text(&[("video", "dQw4w9WgXcQ")]);
-        assert!(text.contains("dQw4w9WgXcQ"), "{text}");
-        assert!(text.contains("write SRT captions"), "{text}");
-        assert!(text.contains("Never invent captions or times"), "{text}");
-        assert!(
-            text.contains("Select (always, before translating)"),
-            "{text}"
-        );
-        assert!(text.contains("parse_youtube_captions"), "{text}");
-        assert!(text.contains("generate_youtube_catalog"), "{text}");
-        assert!(text.contains("generate_cards"), "{text}");
-        assert!(text.contains("engramo://card-schema"), "{text}");
-        assert!(text.contains("use the whole video"), "{text}");
-    }
-
-    #[test]
-    fn test_create_youtube_deck_time_and_text_rules() {
-        let text = youtube_deck_text(&[("video", "dQw4w9WgXcQ")]);
-        for anchor in [
-            "never estimate, invent, round or shift",
-            "first clip's startMs and the last clip's endMs",
-            "split: \"sentence\"",
-            "split: \"line\"",
-            "below caption resolution",
-            "joined times exactly as computed",
-            "fix obvious speech-recognition errors",
-            "never change times when editing text",
-            "only music, applause or silence",
-            "one card per line or phrase",
-            "30000 ms",
-            "never fall back to generate_catalog_with_cards",
-            "textbook",
-            "fix the named field and retry",
-            "not whole paragraphs",
-            "cannot or will not transcribe this video",
-        ] {
-            assert!(text.contains(anchor), "missing {anchor}: {text}");
-        }
-    }
-
-    #[test]
-    fn test_create_youtube_deck_has_no_song_hints() {
-        let text = youtube_deck_text(&[("video", "dQw4w9WgXcQ")]).to_lowercase();
-        for word in ["song", "lyric", "sung"] {
-            assert!(!text.contains(word), "unexpected {word}: {text}");
-        }
-    }
-
-    #[test]
-    fn test_create_youtube_deck_range_and_languages() {
-        let text = youtube_deck_text(&[
-            ("video", "dQw4w9WgXcQ"),
-            ("from", "1:30"),
-            ("to", "4:00"),
-            ("front_language", "Spanish"),
-            ("back_language", "English"),
-        ]);
-        assert!(text.contains("from 1:30 to 4:00"), "{text}");
-        assert!(
-            text.contains("Spanish") && text.contains("English"),
-            "{text}"
-        );
-        assert!(!text.contains("use the whole video"), "{text}");
-    }
-
-    #[test]
-    fn test_create_youtube_deck_one_sided_ranges() {
-        let text = youtube_deck_text(&[("video", "dQw4w9WgXcQ"), ("from", "1:30")]);
-        assert!(text.contains("from 1:30 to the end"), "{text}");
-        assert!(!text.contains("use the whole video"), "{text}");
-
-        let text = youtube_deck_text(&[("video", "dQw4w9WgXcQ"), ("to", "4:00")]);
-        assert!(text.contains("from the start to 4:00"), "{text}");
-        assert!(!text.contains("use the whole video"), "{text}");
-    }
-
-    #[test]
-    fn test_create_youtube_deck_defaults_without_args() {
-        let text = youtube_deck_text(&[]);
-        assert!(text.contains("**Video:** <video>"), "{text}");
-        assert!(
-            text.contains("the video's language (ask the user if unclear)"),
-            "{text}"
-        );
-        assert!(
-            text.contains("the user's language (ask if unclear)"),
-            "{text}"
-        );
-        assert!(text.contains("use the whole video"), "{text}");
     }
 
     #[test]

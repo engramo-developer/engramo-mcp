@@ -8,4 +8,3 @@ pub mod media;
 pub mod quizzes;
 pub mod search;
 pub mod tts;
-pub mod youtube;

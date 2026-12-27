@@ -1,3 +1,5 @@
+> Note: `get_account_usage` (`engramo://account`) has since replaced `get_subscription_usage` (`engramo://subscription`); the text below is kept as designed.
+
 # TDD — Subscription, limits and usage via MCP
 
 Status: **implemented** (2026-10-26). Part A: engram-api #26. Part B: this PR. All open questions

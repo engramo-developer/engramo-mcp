@@ -1462,7 +1462,7 @@ mod tests {
         assert_eq!(r.is_error, Some(true));
         let t = tool_text(&r);
         assert!(t.contains("Catalog sharing"), "{t}");
-        assert!(t.ends_with(crate::error::PLAN_CHANGE_HINT), "{t}");
+        assert!(t.ends_with("isn't available for this account."), "{t}");
         assert!(!t.contains("only the catalog's owner"), "{t}");
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
@@ -1471,7 +1471,6 @@ mod tests {
     fn test_share_errors_do_not_rewrite_feature_not_entitled() {
         let f = || ApiError::FeatureNotEntitled {
             feature: "catalog_share".into(),
-            plan_id: Some("free".into()),
         };
         assert!(matches!(
             share_write_error(f()),

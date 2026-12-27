@@ -4,7 +4,7 @@ Ready-to-paste prompts for `engramo-mcp`. Paste one into your AI app, change the
 don't need to know the tool names; they're listed under each prompt only so you know what to expect.
 
 The model you're chatting with (Claude, Gemini, GPT, ...) writes, translates and styles the cards itself,
-so it doesn't use your EngrAmo plan's AI quotas. Card audio uses your own Gemini key (local setups only, see
+so EngrAmo makes no AI calls for this. Card audio uses your own Gemini key (local setups only, see
 [Text-to-speech](../README.md#text-to-speech-bring-your-own-key)). Not set up yet? Start with
 [Set up with your AI assistant](../README.md#set-up-with-your-ai-assistant).
 
@@ -12,24 +12,23 @@ so it doesn't use your EngrAmo plan's AI quotas. Card audio uses your own Gemini
 
 - [Check your setup](#1-check-your-setup)
 - [Create decks](#create-decks): [language deck with audio](#2-language-deck-with-audio-cover-and-styling) ·
-  [from your notes or an article](#3-turn-notes-an-article-or-a-transcript-into-cards) ·
-  [any subject](#4-any-subject-exam-terms-and-definitions) · [quick prompt picker](#5-quick-deck-with-the-create_language_deck-prompt) ·
-  [from a YouTube video](#5a-clip-cards-from-a-youtube-video)
+  [from your notes or an article](#3-turn-your-notes-or-an-article-into-cards) ·
+  [any subject](#4-any-subject-exam-terms-and-definitions) · [quick prompt picker](#5-quick-deck-with-the-create_language_deck-prompt)
 - [Improve decks](#improve-decks): [add cards](#6-add-more-cards-to-a-deck) ·
   [add audio](#7-add-audio-to-a-deck-you-already-have) · [restyle and fix](#8-restyle-or-fix-cards) ·
   [add quizzes](#8a-add-quizzes-to-a-deck) · [quiz prompts](#8b-more-quiz-prompts-in-four-languages) ·
   [your own recordings](#9-attach-your-own-recordings)
 - [Study](#study): [start learning](#10-start-learning-a-deck) · [learning path](#11-build-a-learning-path) ·
   [search](#12-find-cards-across-all-your-decks) · [shadowing](#13-speaking-practice-shadowing)
-- [Account](#account): [plan and usage](#14-check-your-plan-and-usage) · [share a deck](#15-share-a-deck) ·
+- [Account](#account): [limits and usage](#14-check-your-limits-and-usage) · [share a deck](#15-share-a-deck) ·
   [find and classify decks](#16-find-and-classify-decks)
 
 ## 1. Check your setup
 
 ```text
-Check my EngrAmo connection: call get_server_version, list_tts_voices and get_subscription_usage.
+Check my EngrAmo connection: call get_server_version, list_tts_voices and get_account_usage.
 Tell me in plain words the server version, whether card audio is ready (and the default voice), my
-plan, and how many cards I can still create. If any call fails, explain why and how to fix it.
+limits, and how many cards I can still create. If any call fails, explain why and how to fix it.
 ```
 
 If `list_tts_voices` is missing, the Gemini key isn't set, the app wasn't reloaded, or you're on a remote
@@ -64,16 +63,16 @@ Tools: `upload_media` (cover) → `generate_catalog_with_cards` (with `image_id`
 - Free Gemini keys allow only a few audio requests per minute and per day. If a batch hits the limit,
   the tool tells the model whether to wait about a minute and retry the failed cards or stop for the day.
 
-### 3. Turn notes, an article or a transcript into cards
+### 3. Turn your notes or an article into cards
 
 ```text
-Here is an article I'm reading: <paste the text, or give a file path or link>.
+Here is an article I wrote or may use: <paste the text, or give a file path or link>.
 Make an EngrAmo catalog "<title>" with the 20 most useful words and phrases from it. Put the word or
 phrase on the front, exactly as it appears in the text. On the back, give the meaning in English and
 the original sentence it came from. Skip words a B1 learner already knows. Add audio to every card.
 ```
 
-Works the same for lecture notes, a YouTube transcript or a chapter of a book.
+Works the same for your own lecture notes or any other text you may use.
 
 ### 4. Any subject: exam terms and definitions
 
@@ -98,21 +97,6 @@ topic="ordering coffee", source_lang="Spanish", target_lang="English", count=8
 
 You get cards with 1-4 highlighted dictionary words, a translated back and one style across the deck.
 Add `catalog_id="<uuid>"` to put the cards into a catalog you already have.
-
-### 5a. Clip cards from a YouTube video
-
-Each card plays its own short clip of the video, with a translated back and a dictionary.
-
-```text
-Make an EngrAmo deck from https://youtu.be/<id>. The video is in Spanish; translate it into English.
-Show me the numbered clips first and let me pick the ones to keep.
-```
-
-Tools: `parse_youtube_captions` → `generate_youtube_catalog` (or the `create_youtube_deck` prompt).
-Assistants that can watch YouTube (e.g. Gemini) write the captions themselves; with others, paste the
-video's transcript (YouTube's **Show transcript**) or an `.srt` file. More prompts in four languages:
-[English](setup/en/youtube.md) · [Español](setup/es/youtube.md) · [Українська](setup/uk/youtube.md) ·
-[Русский](setup/ru/youtube.md).
 
 ## Improve decks
 
@@ -250,19 +234,16 @@ my shadowing catalogs."
 
 ## Account
 
-### 14. Check your plan and usage
+### 14. Check your limits and usage
 
 ```text
-How much of my EngrAmo plan have I used? When do my limits reset?
+How much of my EngrAmo limits have I used? When do they reset?
 ```
 
-Tools: `get_subscription_usage`. After a "Quota exceeded" or "Not included in your plan" error, the model
-calls it by itself to explain what ran out and when it comes back. Plan changes aren't self-service
-yet; quote your user id when you contact the EngrAmo team.
+Tools: `get_account_usage`. After a "Quota exceeded" error, the model calls it by itself to explain what
+ran out and when it comes back.
 
 ### 15. Share a deck
-
-Sharing needs a paid plan.
 
 ```text
 Share my "Spanish for job interviews" catalog with user 3f2b8c1e-5d4a-4e7b-9a10-2c6d8e9f0a11 as a viewer.

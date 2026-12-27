@@ -1,15 +1,15 @@
-//! The caller's plan, limits and usage as one normalized view — shared by the
-//! `get_subscription_usage` tool and the `engramo://subscription` resource so the two can't
-//! diverge — plus the resource/feature labels and UTC reset rules that `error.rs` reuses to
-//! explain a quota or plan-feature denial.
+//! The caller's userId, limits and usage as one normalized view — shared by the
+//! `get_account_usage` tool and the `engramo://account` resource so the two can't diverge —
+//! plus the resource/feature labels and UTC reset rules that `error.rs` reuses to explain a
+//! quota or not-available error.
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
 use crate::client::EngramoClient;
-use crate::dto::{UsageEntryDto, UserSubscriptionDto};
-use crate::error::{ApiError, PLAN_CHANGE_HINT};
+use crate::dto::UsageEntryDto;
+use crate::error::ApiError;
 
 /// Human name for a quota resource type; `None` for a type this build doesn't know yet.
 pub fn resource_label(resource_type: &str) -> Option<&'static str> {
@@ -17,10 +17,10 @@ pub fn resource_label(resource_type: &str) -> Option<&'static str> {
         "catalogs_total" => "Catalogs",
         "cards_total" => "Cards (total)",
         "cards_per_catalog" => "Cards per catalog",
-        "youtube_drafts" => "Link drafts",
+        "youtube_drafts" => "Drafts",
         "ai_agent_messages" => "AI chat messages",
         "tts_generations" => "Text-to-speech generations",
-        "premium_tts_generations" => "Premium text-to-speech generations",
+        "premium_tts_generations" => "High-quality text-to-speech generations",
         "translation_chunks" => "Translations",
         "shared_catalogs" => "Shared catalogs",
         "collaborators_per_catalog" => "People per shared catalog",
@@ -28,7 +28,17 @@ pub fn resource_label(resource_type: &str) -> Option<&'static str> {
     })
 }
 
-/// Human name for a plan feature (`PlanFeature` in the API); `None` when unknown.
+/// Limits of functions that the hosted server has no tool for; left out of the account view.
+const HIDDEN_RESOURCES: [&str; 3] = [
+    "youtube_drafts",
+    "ai_agent_messages",
+    "premium_tts_generations",
+];
+
+/// Limits used only by the paid-AI tools (`tools/ai.rs`); left out when those aren't registered.
+const PAID_AI_RESOURCES: [&str; 2] = ["tts_generations", "translation_chunks"];
+
+/// Human name for a gated function (`feature` in the API's 403 body); `None` when unknown.
 pub fn feature_label(feature: &str) -> Option<&'static str> {
     Some(match feature {
         "catalog_share" => "Catalog sharing",
@@ -37,8 +47,7 @@ pub fn feature_label(feature: &str) -> Option<&'static str> {
         "api_token_create" => "API tokens",
         "ai_chat" => "AI chat",
         "translate_cards" => "Card translation",
-        "premium_tts" => "Premium text-to-speech",
-        "youtube_workflow" => "YouTube workflows",
+        "premium_tts" => "High-quality text-to-speech",
         _ => return None,
     })
 }
@@ -71,29 +80,13 @@ pub fn format_reset(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
-/// The full account view returned by `get_subscription_usage`.
+/// The account view returned by `get_account_usage`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SubscriptionUsageView {
+pub struct AccountUsageView {
     /// The caller's own EngrAmo user id (from `GET /me`); quote it when contacting support.
     pub user_id: Uuid,
-    pub plan: PlanView,
     pub usage: Vec<UsageView>,
-    pub how_to_change: &'static str,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanView {
-    pub id: String,
-    pub name: String,
-    /// Current plan's dates; omitted while a pending/lapsed/deactivated plan is set, because
-    /// the API's dates then describe that other plan.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub starts_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
-    pub features: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -125,7 +118,7 @@ pub struct SubWindow {
 }
 
 /// `used` against `limit`, normalized: `-1` → `unlimited` with null `limit`/`remaining`;
-/// `0` → `included: false` (not part of the plan); otherwise `remaining = max(0, limit - used)`.
+/// otherwise `remaining = max(0, limit - used)`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
@@ -133,7 +126,6 @@ pub struct Counts {
     pub limit: Option<i64>,
     pub remaining: Option<i64>,
     pub unlimited: bool,
-    pub included: bool,
 }
 
 impl Counts {
@@ -144,7 +136,6 @@ impl Counts {
             limit: (!unlimited).then_some(limit),
             remaining: (!unlimited).then(|| limit.saturating_sub(used).max(0)),
             unlimited,
-            included: limit != 0,
         }
     }
 }
@@ -175,38 +166,29 @@ impl From<UsageEntryDto> for UsageView {
     }
 }
 
-impl From<UserSubscriptionDto> for PlanView {
-    fn from(s: UserSubscriptionDto) -> Self {
-        let dates_are_ours = s.pending_plan_id.is_none()
-            && s.lapsed_plan_id.is_none()
-            && s.deactivated_plan_id.is_none();
-        Self {
-            id: s.plan_id,
-            name: s.plan_name,
-            starts_at: dates_are_ours.then_some(s.starts_at),
-            expires_at: s.expires_at.filter(|_| dates_are_ours),
-            features: s.features,
-        }
-    }
-}
-
-/// Fetches `/me`, `/me/subscription` and `/me/usage` concurrently and normalizes them. Any
-/// failure fails the whole view — a partial answer about limits is worse than a clear error.
-pub async fn subscription_usage(client: &EngramoClient) -> Result<SubscriptionUsageView, ApiError> {
-    let (me, subscription, usage) = tokio::try_join!(
-        client.get_me(),
-        client.get_subscription(),
-        client.get_usage()
-    )?;
-    Ok(SubscriptionUsageView {
+/// Fetches `/me` and `/me/usage` concurrently and normalizes them. Left out: entries with
+/// nothing used and a limit of 0 (a function this account doesn't have), [`HIDDEN_RESOURCES`],
+/// and [`PAID_AI_RESOURCES`] unless `paid_ai_enabled`. Any failure fails the whole view — a
+/// partial answer about limits is worse than a clear error.
+pub async fn account_usage(
+    client: &EngramoClient,
+    paid_ai_enabled: bool,
+) -> Result<AccountUsageView, ApiError> {
+    let (me, usage) = tokio::try_join!(client.get_me(), client.get_usage())?;
+    Ok(AccountUsageView {
         user_id: me.user_id,
-        plan: subscription.into(),
-        usage: usage.usage.into_iter().map(Into::into).collect(),
-        how_to_change: PLAN_CHANGE_HINT,
+        usage: usage
+            .usage
+            .into_iter()
+            .filter(|e| e.limit != 0 || e.used != 0)
+            .filter(|e| !HIDDEN_RESOURCES.contains(&e.resource_type.as_str()))
+            .filter(|e| paid_ai_enabled || !PAID_AI_RESOURCES.contains(&e.resource_type.as_str()))
+            .map(Into::into)
+            .collect(),
     })
 }
 
-/// Real `GET /me`, `/me/subscription` and `/me/usage` bodies, copied from the API's DTOs
+/// Real `GET /me` and `/me/usage` bodies, copied from the API's DTOs
 /// (`db/src/models/quota.rs`), so a shape drift fails loudly.
 #[cfg(test)]
 pub(crate) mod fixtures {
@@ -216,17 +198,6 @@ pub(crate) mod fixtures {
 
     pub const USER_ID: &str = "f4c1d1e2-0000-4000-8000-000000000001";
     pub const FULLEST_CATALOG: &str = "0b5c0000-0000-4000-8000-0000000000aa";
-
-    pub fn subscription() -> Value {
-        json!({
-            "planId": "free",
-            "planName": "Free",
-            "limits": {"catalogs_total": 5, "cards_total": 500},
-            "startsAt": "2026-01-01T00:00:00Z",
-            "expiresAt": null,
-            "features": ["api_token_create"]
-        })
-    }
 
     /// With the window / reset / scope fields (engram-api #26).
     pub fn usage() -> Value {
@@ -256,14 +227,13 @@ pub(crate) mod fixtures {
         })
     }
 
-    /// Mounts all three endpoints with 200s.
+    /// Mounts both endpoints with 200s.
     pub async fn mount_account(server: &MockServer) {
         for (p, body) in [
             (
                 "/me",
                 json!({"user_id": USER_ID, "canManageSubjects": false}),
             ),
-            ("/me/subscription", subscription()),
             ("/me/usage", usage()),
         ] {
             Mock::given(method("GET"))
@@ -302,13 +272,13 @@ mod tests {
     }
 
     #[test]
-    fn test_counts_new_normalizes_unlimited_not_included_and_overuse() {
+    fn test_counts_new_normalizes_unlimited_zero_and_overuse() {
         let c = Counts::new(7, -1);
-        assert!(c.unlimited && c.included);
+        assert!(c.unlimited);
         assert_eq!((c.limit, c.remaining), (None, None));
 
         let c = Counts::new(0, 0);
-        assert!(!c.unlimited && !c.included);
+        assert!(!c.unlimited);
         assert_eq!((c.limit, c.remaining), (Some(0), Some(0)));
 
         let c = Counts::new(520, 500);
@@ -317,55 +287,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_subscription_usage_normalizes_the_three_responses() {
+    async fn test_account_usage_has_only_user_id_and_usage() {
         use serde_json::json;
         let server = wiremock::MockServer::start().await;
         fixtures::mount_account(&server).await;
         let client = EngramoClient::new(server.uri(), "tok");
-        let v = serde_json::to_value(subscription_usage(&client).await.unwrap()).unwrap();
+        let v = serde_json::to_value(account_usage(&client, true).await.unwrap()).unwrap();
 
+        let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["usage", "userId"]);
         assert_eq!(v["userId"], fixtures::USER_ID);
-        assert_eq!(
-            v["plan"],
-            json!({
-                "id": "free", "name": "Free",
-                "startsAt": "2026-01-01T00:00:00Z",
-                "features": ["api_token_create"]
-            })
-        );
-        assert!(
-            v["plan"].get("limits").is_none(),
-            "raw limits JSON is not passed through"
-        );
-        assert_eq!(v["howToChange"], PLAN_CHANGE_HINT);
 
         let usage = v["usage"].as_array().unwrap();
         assert_eq!(
             usage[0],
             json!({
                 "resource": "catalogs_total", "label": "Catalogs", "window": "absolute",
-                "used": 3, "limit": 5, "remaining": 2, "unlimited": false, "included": true,
-                "resetsAt": null
+                "used": 3, "limit": 5, "remaining": 2, "unlimited": false, "resetsAt": null
             })
         );
         assert_eq!(usage[1]["label"], "Cards in your fullest catalog");
         assert_eq!(usage[1]["catalogId"], fixtures::FULLEST_CATALOG);
         assert_eq!(usage[1]["remaining"], 20);
 
-        let ai = &usage[2];
-        assert_eq!(
-            (ai["included"].clone(), ai["remaining"].clone()),
-            (json!(false), json!(0))
-        );
-        assert_eq!(ai["resetsAt"], "2026-11-01T00:00:00Z");
-        assert_eq!(
-            ai["daily"],
-            json!({"used": 0, "limit": 0, "remaining": 0, "unlimited": false,
-                   "included": false, "resetsAt": "2026-10-27T00:00:00Z"})
-        );
-        assert!(ai.get("hourly").is_none());
-
-        let tr = &usage[3];
+        let tr = &usage[2];
         assert_eq!(tr["unlimited"], true);
         assert_eq!(
             (tr["limit"].clone(), tr["remaining"].clone()),
@@ -374,15 +320,38 @@ mod tests {
         assert_eq!(tr["hourly"]["remaining"], 16);
         assert_eq!(tr["hourly"]["resetsAt"], "2026-10-26T14:00:00Z");
 
-        assert_eq!(usage[4]["resource"], "future_thing");
+        assert_eq!(usage[3]["resource"], "future_thing");
         assert_eq!(
-            usage[4]["label"], "future_thing",
+            usage[3]["label"], "future_thing",
             "unknown types pass through"
         );
     }
 
     #[tokio::test]
-    async fn test_subscription_usage_against_an_api_without_windows() {
+    async fn test_account_usage_leaves_out_zero_limit_entries_with_nothing_used() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me/usage"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"usage": [
+                    {"resource_type": "tts_generations", "used": 0, "limit": 0},
+                    {"resource_type": "translation_chunks", "used": 2, "limit": 0},
+                    {"resource_type": "cards_total", "used": 0, "limit": 5}
+                ]})),
+            )
+            .mount(&server)
+            .await;
+        fixtures::mount_account(&server).await;
+        let client = EngramoClient::new(server.uri(), "tok");
+        let view = account_usage(&client, true).await.unwrap();
+        let kept: Vec<&str> = view.usage.iter().map(|u| u.resource.as_str()).collect();
+        assert_eq!(kept, ["translation_chunks", "cards_total"]);
+    }
+
+    #[tokio::test]
+    async fn test_account_usage_against_an_api_without_windows() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
@@ -395,7 +364,7 @@ mod tests {
             .await;
         fixtures::mount_account(&server).await;
         let client = EngramoClient::new(server.uri(), "tok");
-        let v = serde_json::to_value(subscription_usage(&client).await.unwrap()).unwrap();
+        let v = serde_json::to_value(account_usage(&client, true).await.unwrap()).unwrap();
         let e = &v["usage"][0];
         assert_eq!(e["resource"], "cards_total");
         assert_eq!(e["remaining"], 458);
@@ -406,10 +375,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_subscription_usage_fails_whole_when_any_call_fails() {
+    async fn test_account_usage_fails_whole_when_any_call_fails() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
-        for (failing, status) in [("/me", 401), ("/me/subscription", 500), ("/me/usage", 401)] {
+        for (failing, status) in [("/me", 401), ("/me/usage", 500), ("/me/usage", 401)] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path(failing))
@@ -418,7 +387,7 @@ mod tests {
                 .await;
             fixtures::mount_account(&server).await;
             let client = EngramoClient::new(server.uri(), "tok");
-            let err = subscription_usage(&client).await.unwrap_err();
+            let err = account_usage(&client, true).await.unwrap_err();
             match status {
                 401 => assert!(matches!(err, ApiError::Unauthorized), "{failing}: {err:?}"),
                 _ => assert!(matches!(err, ApiError::Internal), "{failing}: {err:?}"),
@@ -442,8 +411,7 @@ mod tests {
         ] {
             assert!(resource_label(rt).is_some(), "{rt}");
         }
-        assert_eq!(resource_label("youtube_drafts"), Some("Link drafts"));
-        assert_eq!(resource_label("youtube_catalogs_total"), None);
+        assert_eq!(resource_label("youtube_drafts"), Some("Drafts"));
         for f in [
             "catalog_share",
             "tts_generate",
@@ -452,7 +420,6 @@ mod tests {
             "ai_chat",
             "translate_cards",
             "premium_tts",
-            "youtube_workflow",
         ] {
             assert!(feature_label(f).is_some(), "{f}");
         }
@@ -460,9 +427,9 @@ mod tests {
     }
 
     #[test]
-    fn test_usage_view_sub_window_without_used_defaults_to_zero_and_plan_ids_pass_through() {
+    fn test_usage_view_sub_window_without_used_defaults_to_zero() {
         let e: UsageEntryDto = serde_json::from_value(serde_json::json!({
-            "resource_type": "ai_agent_messages", "used": 1, "limit": 10,
+            "resource_type": "tts_generations", "used": 1, "limit": 10,
             "limit_daily": 5, "resets_at_daily": "2026-10-27T00:00:00Z"
         }))
         .unwrap();
@@ -470,54 +437,68 @@ mod tests {
         assert_eq!(v["daily"]["used"], 0);
         assert_eq!(v["daily"]["remaining"], 5);
         assert!(v.get("hourly").is_none() && v.get("catalogId").is_none());
-
-        let mut s = fixtures::subscription();
-        s["pendingPlanId"] = "basic".into();
-        s["lapsedPlanId"] = "professional".into();
-        s["deactivatedPlanId"] = "payg".into();
-        let dto: UserSubscriptionDto = serde_json::from_value(s).unwrap();
-        let p = serde_json::to_value(PlanView::from(dto)).unwrap();
-        assert_eq!(p["id"], "free");
-        for k in [
-            "datesPlanId",
-            "pendingPlanId",
-            "lapsedPlanId",
-            "deactivatedPlanId",
-            "startsAt",
-            "expiresAt",
-        ] {
-            assert!(p.get(k).is_none(), "{k} must be absent");
-        }
     }
 
-    #[test]
-    fn test_plan_view_dates_only_without_alternate_plan() {
-        let plan = |pending: Option<&str>, lapsed: Option<&str>, deact: Option<&str>| {
-            let mut s = fixtures::subscription();
-            s["expiresAt"] = "2027-01-01T00:00:00Z".into();
-            s["pendingPlanId"] = pending.into();
-            s["lapsedPlanId"] = lapsed.into();
-            s["deactivatedPlanId"] = deact.into();
-            let dto: UserSubscriptionDto = serde_json::from_value(s).unwrap();
-            serde_json::to_value(PlanView::from(dto)).unwrap()
-        };
-        let p = plan(None, None, None);
-        assert_eq!(p["startsAt"], "2026-01-01T00:00:00Z");
-        assert_eq!(p["expiresAt"], "2027-01-01T00:00:00Z");
-        for p in [
-            plan(Some("basic"), None, None),
-            plan(None, Some("basic"), None),
-            plan(None, None, Some("payg")),
+    #[tokio::test]
+    async fn test_account_usage_leaves_out_limits_without_a_tool() {
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let entry = |r: &str| json!({"resource_type": r, "used": 1, "limit": 5});
+        Mock::given(method("GET"))
+            .and(path("/me/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "plan_id": "basic",
+                "usage": [
+                    entry("youtube_drafts"),
+                    entry("cards_total"),
+                    entry("ai_agent_messages"),
+                    entry("premium_tts_generations"),
+                ]
+            })))
+            .mount(&server)
+            .await;
+        fixtures::mount_account(&server).await;
+        let view = account_usage(&EngramoClient::new(server.uri(), "tok"), false)
+            .await
+            .unwrap();
+        let keys: Vec<_> = view.usage.iter().map(|u| u.resource.as_str()).collect();
+        assert_eq!(keys, ["cards_total"]);
+    }
+    #[tokio::test]
+    async fn test_account_usage_lists_paid_ai_limits_only_with_paid_ai_tools() {
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let entry = |r: &str| json!({"resource_type": r, "used": 1, "limit": 5});
+        Mock::given(method("GET"))
+            .and(path("/me/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "plan_id": "basic",
+                "usage": [
+                    entry("tts_generations"),
+                    entry("cards_total"),
+                    entry("translation_chunks"),
+                ]
+            })))
+            .mount(&server)
+            .await;
+        fixtures::mount_account(&server).await;
+        let client = EngramoClient::new(server.uri(), "tok");
+        for (paid_ai, expected) in [
+            (false, vec!["cards_total"]),
+            (
+                true,
+                vec!["tts_generations", "cards_total", "translation_chunks"],
+            ),
         ] {
-            assert!(p.get("startsAt").is_none() && p.get("expiresAt").is_none());
-            for k in [
-                "datesPlanId",
-                "pendingPlanId",
-                "lapsedPlanId",
-                "deactivatedPlanId",
-            ] {
-                assert!(p.get(k).is_none());
-            }
+            let view = account_usage(&client, paid_ai).await.unwrap();
+            let keys: Vec<_> = view.usage.iter().map(|u| u.resource.as_str()).collect();
+            assert_eq!(keys, expected, "paid_ai={paid_ai}");
         }
     }
 }
