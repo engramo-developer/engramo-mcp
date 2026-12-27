@@ -29,7 +29,8 @@ pub fn resource_label(resource_type: &str) -> Option<&'static str> {
 }
 
 /// Limits of functions that the hosted server has no tool for; left out of the account view.
-const HIDDEN_RESOURCES: [&str; 3] = [
+const HIDDEN_RESOURCES: [&str; 4] = [
+    "youtube_catalogs_total",
     "youtube_drafts",
     "ai_agent_messages",
     "premium_tts_generations",
@@ -140,20 +141,21 @@ impl Counts {
     }
 }
 
-impl From<UsageEntryDto> for UsageView {
-    fn from(e: UsageEntryDto) -> Self {
+impl UsageView {
+    /// `None` for a type this build has no label for: a raw key is never shown.
+    fn from_entry(e: UsageEntryDto) -> Option<Self> {
         let sub = |used: Option<i64>, limit: Option<i64>, resets_at: Option<String>| {
             limit.map(|limit| SubWindow {
                 counts: Counts::new(used.unwrap_or(0), limit),
                 resets_at,
             })
         };
-        let label = match (e.resource_type.as_str(), resource_label(&e.resource_type)) {
-            ("cards_per_catalog", _) => "Cards in your fullest catalog".to_string(),
-            (_, Some(label)) => label.to_string(),
-            (raw, None) => raw.to_string(),
-        };
-        Self {
+        let label = match e.resource_type.as_str() {
+            "cards_per_catalog" => "Cards in your fullest catalog",
+            other => resource_label(other)?,
+        }
+        .to_string();
+        Some(Self {
             label,
             window: e.window,
             counts: Counts::new(e.used, e.limit),
@@ -162,13 +164,14 @@ impl From<UsageEntryDto> for UsageView {
             hourly: sub(e.used_hourly, e.limit_hourly, e.resets_at_hourly),
             catalog_id: e.scope_id,
             resource: e.resource_type,
-        }
+        })
     }
 }
 
 /// Fetches `/me` and `/me/usage` concurrently and normalizes them. Left out: entries with
 /// nothing used and a limit of 0 (a function this account doesn't have), [`HIDDEN_RESOURCES`],
-/// and [`PAID_AI_RESOURCES`] unless `paid_ai_enabled`. Any failure fails the whole view — a
+/// types without a [`resource_label`] (newer than this build), and [`PAID_AI_RESOURCES`]
+/// unless `paid_ai_enabled`. Any failure fails the whole view — a
 /// partial answer about limits is worse than a clear error.
 pub async fn account_usage(
     client: &EngramoClient,
@@ -183,7 +186,7 @@ pub async fn account_usage(
             .filter(|e| e.limit != 0 || e.used != 0)
             .filter(|e| !HIDDEN_RESOURCES.contains(&e.resource_type.as_str()))
             .filter(|e| paid_ai_enabled || !PAID_AI_RESOURCES.contains(&e.resource_type.as_str()))
-            .map(Into::into)
+            .filter_map(UsageView::from_entry)
             .collect(),
     })
 }
@@ -320,11 +323,7 @@ mod tests {
         assert_eq!(tr["hourly"]["remaining"], 16);
         assert_eq!(tr["hourly"]["resetsAt"], "2026-10-26T14:00:00Z");
 
-        assert_eq!(usage[3]["resource"], "future_thing");
-        assert_eq!(
-            usage[3]["label"], "future_thing",
-            "unknown types pass through"
-        );
+        assert_eq!(usage.len(), 3, "a type without a label is left out");
     }
 
     #[tokio::test]
@@ -433,7 +432,7 @@ mod tests {
             "limit_daily": 5, "resets_at_daily": "2026-10-27T00:00:00Z"
         }))
         .unwrap();
-        let v = serde_json::to_value(UsageView::from(e)).unwrap();
+        let v = serde_json::to_value(UsageView::from_entry(e).unwrap()).unwrap();
         assert_eq!(v["daily"]["used"], 0);
         assert_eq!(v["daily"]["remaining"], 5);
         assert!(v.get("hourly").is_none() && v.get("catalogId").is_none());
@@ -453,6 +452,8 @@ mod tests {
                 "plan_id": "basic",
                 "usage": [
                     entry("youtube_drafts"),
+                    entry("youtube_catalogs_total"),
+                    entry("future_thing"),
                     entry("cards_total"),
                     entry("ai_agent_messages"),
                     entry("premium_tts_generations"),
