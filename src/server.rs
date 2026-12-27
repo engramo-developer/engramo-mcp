@@ -74,6 +74,8 @@ pub struct EngramoMcpServer {
     /// reach a TTS engine or the user's Gemini key, regardless of what's in the process
     /// environment. See `tts` module doc comment for the full structural argument.
     pub(crate) tts: Option<Arc<dyn TtsEngine>>,
+    /// Whether the paid-AI tools are registered; the account view lists their limits only then.
+    paid_ai_enabled: bool,
     tool_router: ToolRouter<Self>,
 }
 
@@ -104,6 +106,7 @@ impl EngramoMcpServer {
             tool_router,
             client,
             tts: None,
+            paid_ai_enabled,
         }
     }
 
@@ -218,15 +221,17 @@ impl EngramoMcpServer {
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Get the user's EngrAmo account: their userId and, for every limit, \
-        used / limit / remaining, whether it is unlimited, its window \
+        description = "Get the user's EngrAmo account: their userId and, for each limit that \
+        applies to the account, used / limit / remaining, whether it is unlimited, its window \
         ('absolute' = lifetime, never resets; 'monthly') and when it resets (UTC), plus daily and \
-        hourly sub-limits. Call this when the user asks who they are signed in as or about their \
+        hourly sub-limits. A limit that isn't listed is not available to this account or has no \
+        tool here; it does not mean unlimited. Call this when the user asks who they are signed in as or about their \
         limits or usage, and after any 'Quota exceeded' error, to explain what ran out and when \
         it resets."
     )]
     pub async fn get_account_usage(&self) -> Result<CallToolResult, ErrorData> {
-        Ok(match crate::account::account_usage(&self.client).await {
+        let view = crate::account::account_usage(&self.client, self.paid_ai_enabled).await;
+        Ok(match view {
             Ok(view) => ok_json(&view),
             Err(e) => err_result(e),
         })
@@ -726,6 +731,11 @@ impl EngramoMcpServer {
             updating_quizzes = ?p.quizzes.as_ref().map(Vec::len),
             "update_card: validated"
         );
+        // A stored media attachment this server never changes can make the API refuse a visual.
+        let sets_visual = [&p.face, &p.back]
+            .into_iter()
+            .flatten()
+            .any(|s| matches!(s.visual_id, Some(Some(_))));
         let req = UpdateCardRequest {
             catalog_ids,
             order_number: p.order_number,
@@ -736,6 +746,13 @@ impl EngramoMcpServer {
         };
         Ok(match self.client.update_card(card_id, &req).await {
             Ok(card) => self.card_write_result(&card).await,
+            Err(ApiError::BadRequest(m)) if sets_visual && m.contains("youtube clip") => {
+                err_result(
+                    "This card side already has a media attachment that can't be changed or \
+                     removed here, so it can't take visualId/visualType. Nothing was saved. \
+                     Retry without them, or put the image on the other side or on a new card.",
+                )
+            }
             Err(e) => err_result(e),
         })
     }
@@ -1600,7 +1617,7 @@ impl ServerHandler for EngramoMcpServer {
         params: ReadResourceRequestParams,
         _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        crate::resources::read(&self.client, params)
+        crate::resources::read(&self.client, self.paid_ai_enabled, params)
             .await
             .map(Into::into)
     }
@@ -3412,6 +3429,14 @@ mod tests {
     }
 
     #[test]
+    fn test_normalize_card_content_clears_youtube_status() {
+        let mut c = CardContent::plain("hola");
+        c.youtube_status = Some("ok".into());
+        normalize_card_content(&mut c);
+        assert!(c.youtube_status.is_none());
+    }
+
+    #[test]
     fn test_normalize_card_content_clears_tts() {
         let mut c = CardContent::plain("hola");
         c.tts = Some(serde_json::json!({"voice": "x"}));
@@ -5100,6 +5125,161 @@ mod tests {
 
     fn mock_server_for(uri: &str) -> EngramoMcpServer {
         EngramoMcpServer::new(EngramoClient::new(uri, "engramo_test"), false)
+    }
+
+    #[tokio::test]
+    async fn test_get_account_usage_ok() {
+        let ms = wiremock::MockServer::start().await;
+        crate::account::fixtures::mount_account(&ms).await;
+        let result = mock_server_for(&ms.uri())
+            .get_account_usage()
+            .await
+            .unwrap();
+        assert!(!result.is_error.unwrap_or(false), "{result:?}");
+        let v: serde_json::Value = serde_json::from_str(first_text(&result)).unwrap();
+        assert_eq!(v["userId"], crate::account::fixtures::USER_ID);
+        assert_eq!(v["usage"][0]["resource"], "catalogs_total");
+        assert_eq!(v["usage"][0]["remaining"], 2);
+        assert!(v.get("plan").is_none() && v.get("howToChange").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_get_account_usage_error_is_tool_error_not_err() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let ms = MockServer::start().await;
+        // Mounted first, so it wins over the 200 from mount_account.
+        Mock::given(method("GET"))
+            .and(path("/me/usage"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&ms)
+            .await;
+        crate::account::fixtures::mount_account(&ms).await;
+        let result = mock_server_for(&ms.uri())
+            .get_account_usage()
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        assert!(first_text(&result).contains("Unauthorized"), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn test_account_view_follows_paid_ai_flag_in_tool_and_resource() {
+        let ms = wiremock::MockServer::start().await;
+        crate::account::fixtures::mount_account(&ms).await;
+        for flag in [false, true] {
+            let server = EngramoMcpServer::new(EngramoClient::new(ms.uri(), "engramo_test"), flag);
+            let result = server.get_account_usage().await.unwrap();
+            assert_eq!(
+                first_text(&result).contains("translation_chunks"),
+                flag,
+                "tool, flag={flag}"
+            );
+            let res = crate::resources::read(
+                &server.client,
+                server.paid_ai_enabled,
+                ReadResourceRequestParams::new(crate::resources::URI_ACCOUNT),
+            )
+            .await
+            .unwrap();
+            let text = serde_json::to_string(&res).unwrap();
+            assert_eq!(
+                text.contains("translation_chunks"),
+                flag,
+                "resource, flag={flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_get_account_usage_registered_read_only_and_old_name_gone() {
+        for flag in [false, true] {
+            let server = EngramoMcpServer::new(EngramoClient::new("http://localhost", "t"), flag);
+            assert!(!tool_names(&server).contains(&"get_subscription_usage".to_string()));
+            let tool = server
+                .tool_router
+                .list_all()
+                .into_iter()
+                .find(|t| t.name == "get_account_usage")
+                .expect("registered");
+            let a = tool.annotations.clone().expect("annotations");
+            assert_eq!(a.read_only_hint, Some(true));
+            assert_eq!(a.destructive_hint, Some(false));
+            assert_eq!(a.idempotent_hint, Some(true));
+            assert_eq!(a.open_world_hint, Some(false));
+            let d = tool.description.as_deref().unwrap_or_default();
+            assert!(d.contains("Quota exceeded") && d.contains("userId"), "{d}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_update_card_visual_refused_by_stored_attachment_is_actionable() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        const API_ERROR: &str = "a side with a youtube clip cannot also have a visual";
+        let ms = MockServer::start().await;
+        let card_id = "00000000-0000-0000-0000-000000000001";
+        Mock::given(method("PATCH"))
+            .and(path(format!("/cards/{card_id}")))
+            .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({
+                "error": API_ERROR, "code": "INVALID_YOUTUBE_CLIP"
+            })))
+            .mount(&ms)
+            .await;
+        let update = |face: serde_json::Value| {
+            serde_json::from_value::<UpdateCardParams>(serde_json::json!({
+                "card_id": card_id, "catalog_ids": [card_id], "order_number": 0, "version": 1, "face": face
+            }))
+            .unwrap()
+        };
+        let server = mock_server_for(&ms.uri());
+
+        let visual = serde_json::json!({
+            "visualId": "00000000-0000-0000-0000-000000000002", "visualType": "image"
+        });
+        let result = server
+            .update_card(Parameters(update(visual)))
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        let text = first_text(&result);
+        assert!(text.contains("Retry without them"), "{text}");
+        assert!(!text.to_lowercase().contains("youtube"), "{text}");
+
+        // Without a visual in the request, the API's own text is passed through.
+        let result = server
+            .update_card(Parameters(update(serde_json::json!({"text": "a"}))))
+            .await
+            .unwrap();
+        assert!(first_text(&result).contains(API_ERROR), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn test_update_card_visual_other_bad_request_keeps_api_text() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let ms = MockServer::start().await;
+        let card_id = "00000000-0000-0000-0000-000000000001";
+        Mock::given(method("PATCH"))
+            .and(path(format!("/cards/{card_id}")))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": "visual media does not exist"
+            })))
+            .mount(&ms)
+            .await;
+        let p: UpdateCardParams = serde_json::from_value(serde_json::json!({
+            "card_id": card_id, "catalog_ids": [card_id], "order_number": 0, "version": 1,
+            "face": {"visualId": "00000000-0000-0000-0000-000000000002", "visualType": "image"}
+        }))
+        .unwrap();
+        let result = mock_server_for(&ms.uri())
+            .update_card(Parameters(p))
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        let text = first_text(&result);
+        assert!(text.contains("visual media does not exist"), "{text}");
+        assert!(!text.contains("already has a media attachment"), "{text}");
     }
 
     #[tokio::test]
@@ -7835,11 +8015,19 @@ mod tests {
         ));
         for p in crate::prompts::list_all().prompts {
             texts.push((p.name.clone(), serde_json::to_string(&p).unwrap()));
-            for catalog_id in [None, Some("00000000-0000-0000-0000-000000000001")] {
-                let mut args = serde_json::Map::new();
-                if let Some(id) = catalog_id {
-                    args.insert("catalog_id".into(), id.into());
-                }
+            for pairs in [
+                vec![],
+                vec![("catalog_id", "00000000-0000-0000-0000-000000000001")],
+                vec![
+                    ("card_id", "00000000-0000-0000-0000-000000000001"),
+                    ("goal", "g"),
+                    ("limit", "5"),
+                ],
+            ] {
+                let args: serde_json::Map<String, serde_json::Value> = pairs
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v.into()))
+                    .collect();
                 let rendered = crate::prompts::get(
                     GetPromptRequestParams::new(p.name.clone()).with_arguments(args),
                 )
@@ -7852,6 +8040,7 @@ mod tests {
         }
         let schema = crate::resources::read(
             &server.client,
+            server.paid_ai_enabled,
             ReadResourceRequestParams::new(crate::resources::URI_CARD_SCHEMA),
         )
         .await

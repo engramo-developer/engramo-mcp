@@ -359,8 +359,8 @@ impl ApiError {
 
 /// Text of [`ApiError::QuotaExceeded`]: names the limit, its window and reset time (UTC),
 /// separates "this batch is too big" from "you're at the limit" and "not available", and
-/// always ends by pointing at `get_account_usage`. Keeps the
-/// `Quota exceeded:` prefix callers and tests match on.
+/// ends by pointing at `get_account_usage` — except for a limit of 0, which that view leaves
+/// out. Keeps the `Quota exceeded:` prefix callers and tests match on.
 fn quota_message(
     resource_type: &str,
     used: Option<i64>,
@@ -422,7 +422,9 @@ fn quota_message(
         }
         _ => msg.push_str(" limit reached (limit details unavailable)."),
     }
-    msg.push_str(" Call get_account_usage to see your limits and usage.");
+    if limit != Some(0) {
+        msg.push_str(" Call get_account_usage to see your limits and usage.");
+    }
     msg
 }
 
@@ -1153,6 +1155,7 @@ mod tests {
             "{m}"
         );
         assert!(!m.contains("0 of 0"), "{m}");
+        assert!(!m.contains("get_account_usage"), "{m}");
     }
 
     #[test]

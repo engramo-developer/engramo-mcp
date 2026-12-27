@@ -563,7 +563,7 @@ For ready-to-paste prompts that use them, see [docs/prompt-examples.md](docs/pro
 | Tool | Description |
 |---|---|
 | `get_server_version` | Get this MCP server's own build version (not a catalog/card's `version` field). No API call |
-| `get_account_usage` | Your userId and every limit: used, remaining or unlimited, its window (lifetime or monthly, plus daily/hourly sub-limits) and when it resets (UTC). Call it after a "Quota exceeded" error |
+| `get_account_usage` | Your userId and each limit that applies to the account (one that isn't listed is not unlimited): used, remaining or unlimited, its window (lifetime or monthly, plus daily/hourly sub-limits) and when it resets (UTC). Call it after a "Quota exceeded" error |
 
 ### Catalogs
 | Tool | Description |

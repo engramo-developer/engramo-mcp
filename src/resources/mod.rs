@@ -506,8 +506,9 @@ pub fn list_all() -> ListResourcesResult {
         make_resource(
             URI_ACCOUNT,
             "Account",
-            "Your userId and every limit with used / remaining and when it resets \
-             (same view as the get_account_usage tool).",
+            "Your userId and each limit that applies to the account, with used / remaining and \
+             when it resets (same view as the get_account_usage tool). A limit that isn't listed \
+             is not available to this account or has no tool here; it does not mean unlimited.",
             "application/json",
         ),
         make_resource(
@@ -525,6 +526,7 @@ pub fn list_all() -> ListResourcesResult {
 
 pub async fn read(
     client: &EngramoClient,
+    paid_ai_enabled: bool,
     params: ReadResourceRequestParams,
 ) -> Result<ReadResourceResult, rmcp::model::ErrorData> {
     match params.uri.as_str() {
@@ -533,7 +535,7 @@ pub async fn read(
         URI_DUE => fetch_as_result(read_due(client).await, params.uri),
         URI_STATS => fetch_as_result(read_stats(client).await, params.uri),
         URI_LEARNING_PATHS => fetch_as_result(read_learning_paths(client).await, params.uri),
-        URI_ACCOUNT => fetch_as_result(read_account(client).await, params.uri),
+        URI_ACCOUNT => fetch_as_result(read_account(client, paid_ai_enabled).await, params.uri),
         URI_CATALOG_FILTERS => fetch_as_result(read_catalog_filters(client).await, params.uri),
         other => Err(rmcp::model::ErrorData::invalid_params(
             format!("Unknown resource URI: {other}"),
@@ -692,8 +694,8 @@ async fn read_learning_paths(client: &EngramoClient) -> Result<String, ApiError>
     Ok(serde_json::to_string(&summaries).unwrap_or_default())
 }
 
-async fn read_account(client: &EngramoClient) -> Result<String, ApiError> {
-    let view = crate::account::account_usage(client).await?;
+async fn read_account(client: &EngramoClient, paid_ai_enabled: bool) -> Result<String, ApiError> {
+    let view = crate::account::account_usage(client, paid_ai_enabled).await?;
     Ok(serde_json::to_string(&view).unwrap_or_default())
 }
 
@@ -768,9 +770,13 @@ mod tests {
     #[tokio::test]
     async fn test_read_card_schema_contains_examples() {
         let client = EngramoClient::new("http://localhost:9999", "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CARD_SCHEMA))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CARD_SCHEMA),
+        )
+        .await
+        .unwrap();
         assert_eq!(result.contents.len(), 1);
         if let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] {
             assert!(text.contains("richText"), "{text}");
@@ -791,9 +797,13 @@ mod tests {
     #[tokio::test]
     async fn test_read_card_schema_documents_update_patch_semantics() {
         let client = EngramoClient::new("http://localhost:9999", "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CARD_SCHEMA))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CARD_SCHEMA),
+        )
+        .await
+        .unwrap();
         if let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] {
             assert!(text.contains("update_card"), "{text}");
             assert!(text.contains("Omitted keys keep"), "{text}");
@@ -810,9 +820,13 @@ mod tests {
     #[tokio::test]
     async fn test_read_card_schema_documents_markup_rules_and_examples() {
         let client = EngramoClient::new("http://localhost:9999", "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CARD_SCHEMA))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CARD_SCHEMA),
+        )
+        .await
+        .unwrap();
         let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] else {
             panic!("expected text resource contents");
         };
@@ -900,9 +914,13 @@ mod tests {
     #[tokio::test]
     async fn test_read_card_schema_lists_all_span_style_fields() {
         let client = EngramoClient::new("http://localhost:9999", "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CARD_SCHEMA))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CARD_SCHEMA),
+        )
+        .await
+        .unwrap();
         if let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] {
             for f in [
                 "bold",
@@ -947,9 +965,13 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOG_FILTERS))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CATALOG_FILTERS),
+        )
+        .await
+        .unwrap();
         let v: serde_json::Value = serde_json::from_str(resource_text(&result)).unwrap();
         assert_eq!(v["topics"][0]["key"], "medicine");
         assert!(v["topics"][0].get("count").is_none(), "{v}");
@@ -975,9 +997,13 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let err = read(&client, ReadResourceRequestParams::new(URI_CATALOG_FILTERS))
-            .await
-            .unwrap_err();
+        let err = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_CATALOG_FILTERS),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
     }
 
@@ -985,7 +1011,7 @@ mod tests {
     async fn test_read_unknown_uri_returns_invalid_params() {
         let client = EngramoClient::new("http://localhost:9999", "tok");
         let params = ReadResourceRequestParams::new("engramo://unknown");
-        let err = read(&client, params).await.unwrap_err();
+        let err = read(&client, false, params).await.unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     }
 
@@ -1008,7 +1034,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         if let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] {
@@ -1033,7 +1059,7 @@ mod tests {
             .mount(&server)
             .await;
         let client = EngramoClient::new(server.uri(), "tok");
-        read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         let mut filters: Vec<String> = server
@@ -1069,7 +1095,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         assert_eq!(result.contents.len(), 1);
@@ -1099,7 +1125,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_STATS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_STATS))
             .await
             .unwrap();
         if let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] {
@@ -1123,7 +1149,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let err = read(&client, ReadResourceRequestParams::new(URI_DUE))
+        let err = read(&client, false, ReadResourceRequestParams::new(URI_DUE))
             .await
             .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
@@ -1164,7 +1190,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         let text = resource_text(&result);
@@ -1198,7 +1224,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         assert_eq!(resource_text(&result), "[]");
@@ -1223,7 +1249,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         assert_eq!(resource_text(&result), "[]");
@@ -1258,7 +1284,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap();
         let items: Vec<serde_json::Value> = serde_json::from_str(resource_text(&result)).unwrap();
@@ -1290,7 +1316,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let err = read(&client, ReadResourceRequestParams::new(URI_CATALOGS))
+        let err = read(&client, false, ReadResourceRequestParams::new(URI_CATALOGS))
             .await
             .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
@@ -1324,9 +1350,13 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_LEARNING_PATHS))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_LEARNING_PATHS),
+        )
+        .await
+        .unwrap();
         let text = resource_text(&result);
         assert!(text.contains("FirstPath"), "{text}");
         assert!(text.contains("SecondPath"), "{text}");
@@ -1347,9 +1377,13 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_LEARNING_PATHS))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_LEARNING_PATHS),
+        )
+        .await
+        .unwrap();
         assert_eq!(resource_text(&result), "[]");
         let requests = server.received_requests().await.unwrap_or_default();
         assert_eq!(requests.len(), RESOURCE_MAX_PAGES);
@@ -1378,7 +1412,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_DUE))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_DUE))
             .await
             .unwrap();
         let text = resource_text(&result);
@@ -1406,7 +1440,7 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let err = read(&client, ReadResourceRequestParams::new(URI_DUE))
+        let err = read(&client, false, ReadResourceRequestParams::new(URI_DUE))
             .await
             .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
@@ -1430,9 +1464,13 @@ mod tests {
             .await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_LEARNING_PATHS))
-            .await
-            .unwrap();
+        let result = read(
+            &client,
+            false,
+            ReadResourceRequestParams::new(URI_LEARNING_PATHS),
+        )
+        .await
+        .unwrap();
         assert_eq!(result.contents.len(), 1);
         let text = resource_text(&result);
         assert!(text.contains("Path 1"), "{text}");
@@ -1444,13 +1482,13 @@ mod tests {
         crate::account::fixtures::mount_account(&server).await;
 
         let client = EngramoClient::new(server.uri(), "tok");
-        let result = read(&client, ReadResourceRequestParams::new(URI_ACCOUNT))
+        let result = read(&client, false, ReadResourceRequestParams::new(URI_ACCOUNT))
             .await
             .unwrap();
         assert_eq!(result.contents.len(), 1);
         let v: serde_json::Value = serde_json::from_str(resource_text(&result)).unwrap();
         // Same normalized view as the get_account_usage tool.
-        let tool = crate::account::account_usage(&client).await.unwrap();
+        let tool = crate::account::account_usage(&client, false).await.unwrap();
         assert_eq!(v, serde_json::to_value(tool).unwrap());
         assert_eq!(v["userId"], crate::account::fixtures::USER_ID);
         assert!(v.get("plan").is_none());
@@ -1468,7 +1506,7 @@ mod tests {
             .await;
         crate::account::fixtures::mount_account(&server).await;
         let client = EngramoClient::new(server.uri(), "tok");
-        let err = read(&client, ReadResourceRequestParams::new(URI_ACCOUNT))
+        let err = read(&client, false, ReadResourceRequestParams::new(URI_ACCOUNT))
             .await
             .unwrap_err();
         assert_eq!(err.code, rmcp::model::ErrorCode::INTERNAL_ERROR);

@@ -35,6 +35,9 @@ const HIDDEN_RESOURCES: [&str; 3] = [
     "premium_tts_generations",
 ];
 
+/// Limits used only by the paid-AI tools (`tools/ai.rs`); left out when those aren't registered.
+const PAID_AI_RESOURCES: [&str; 2] = ["tts_generations", "translation_chunks"];
+
 /// Human name for a gated function (`feature` in the API's 403 body); `None` when unknown.
 pub fn feature_label(feature: &str) -> Option<&'static str> {
     Some(match feature {
@@ -163,10 +166,14 @@ impl From<UsageEntryDto> for UsageView {
     }
 }
 
-/// Fetches `/me` and `/me/usage` concurrently and normalizes them. Entries with nothing used
-/// and a limit of 0 (a function this account doesn't have) and [`HIDDEN_RESOURCES`] are left out. Any failure fails the
-/// whole view — a partial answer about limits is worse than a clear error.
-pub async fn account_usage(client: &EngramoClient) -> Result<AccountUsageView, ApiError> {
+/// Fetches `/me` and `/me/usage` concurrently and normalizes them. Left out: entries with
+/// nothing used and a limit of 0 (a function this account doesn't have), [`HIDDEN_RESOURCES`],
+/// and [`PAID_AI_RESOURCES`] unless `paid_ai_enabled`. Any failure fails the whole view — a
+/// partial answer about limits is worse than a clear error.
+pub async fn account_usage(
+    client: &EngramoClient,
+    paid_ai_enabled: bool,
+) -> Result<AccountUsageView, ApiError> {
     let (me, usage) = tokio::try_join!(client.get_me(), client.get_usage())?;
     Ok(AccountUsageView {
         user_id: me.user_id,
@@ -175,6 +182,7 @@ pub async fn account_usage(client: &EngramoClient) -> Result<AccountUsageView, A
             .into_iter()
             .filter(|e| e.limit != 0 || e.used != 0)
             .filter(|e| !HIDDEN_RESOURCES.contains(&e.resource_type.as_str()))
+            .filter(|e| paid_ai_enabled || !PAID_AI_RESOURCES.contains(&e.resource_type.as_str()))
             .map(Into::into)
             .collect(),
     })
@@ -284,7 +292,7 @@ mod tests {
         let server = wiremock::MockServer::start().await;
         fixtures::mount_account(&server).await;
         let client = EngramoClient::new(server.uri(), "tok");
-        let v = serde_json::to_value(account_usage(&client).await.unwrap()).unwrap();
+        let v = serde_json::to_value(account_usage(&client, true).await.unwrap()).unwrap();
 
         let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
         keys.sort();
@@ -337,7 +345,7 @@ mod tests {
             .await;
         fixtures::mount_account(&server).await;
         let client = EngramoClient::new(server.uri(), "tok");
-        let view = account_usage(&client).await.unwrap();
+        let view = account_usage(&client, true).await.unwrap();
         let kept: Vec<&str> = view.usage.iter().map(|u| u.resource.as_str()).collect();
         assert_eq!(kept, ["translation_chunks", "cards_total"]);
     }
@@ -356,7 +364,7 @@ mod tests {
             .await;
         fixtures::mount_account(&server).await;
         let client = EngramoClient::new(server.uri(), "tok");
-        let v = serde_json::to_value(account_usage(&client).await.unwrap()).unwrap();
+        let v = serde_json::to_value(account_usage(&client, true).await.unwrap()).unwrap();
         let e = &v["usage"][0];
         assert_eq!(e["resource"], "cards_total");
         assert_eq!(e["remaining"], 458);
@@ -379,7 +387,7 @@ mod tests {
                 .await;
             fixtures::mount_account(&server).await;
             let client = EngramoClient::new(server.uri(), "tok");
-            let err = account_usage(&client).await.unwrap_err();
+            let err = account_usage(&client, true).await.unwrap_err();
             match status {
                 401 => assert!(matches!(err, ApiError::Unauthorized), "{failing}: {err:?}"),
                 _ => assert!(matches!(err, ApiError::Internal), "{failing}: {err:?}"),
@@ -453,10 +461,44 @@ mod tests {
             .mount(&server)
             .await;
         fixtures::mount_account(&server).await;
-        let view = account_usage(&EngramoClient::new(server.uri(), "tok"))
+        let view = account_usage(&EngramoClient::new(server.uri(), "tok"), false)
             .await
             .unwrap();
         let keys: Vec<_> = view.usage.iter().map(|u| u.resource.as_str()).collect();
         assert_eq!(keys, ["cards_total"]);
+    }
+    #[tokio::test]
+    async fn test_account_usage_lists_paid_ai_limits_only_with_paid_ai_tools() {
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let entry = |r: &str| json!({"resource_type": r, "used": 1, "limit": 5});
+        Mock::given(method("GET"))
+            .and(path("/me/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "plan_id": "basic",
+                "usage": [
+                    entry("tts_generations"),
+                    entry("cards_total"),
+                    entry("translation_chunks"),
+                ]
+            })))
+            .mount(&server)
+            .await;
+        fixtures::mount_account(&server).await;
+        let client = EngramoClient::new(server.uri(), "tok");
+        for (paid_ai, expected) in [
+            (false, vec!["cards_total"]),
+            (
+                true,
+                vec!["tts_generations", "cards_total", "translation_chunks"],
+            ),
+        ] {
+            let view = account_usage(&client, paid_ai).await.unwrap();
+            let keys: Vec<_> = view.usage.iter().map(|u| u.resource.as_str()).collect();
+            assert_eq!(keys, expected, "paid_ai={paid_ai}");
+        }
     }
 }

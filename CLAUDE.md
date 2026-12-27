@@ -27,8 +27,9 @@ src/
 │                       for one of MAX_CONCURRENT_UPSTREAM (4) slots — per process in stdio, per token
 │                       in http (UpstreamLimits) — since engram-api's DB pool is tiny
 ├── error.rs         — ApiError enum: maps HTTP status → typed error
-│                       (402/429 → QuotaExceeded, 403 `FEATURE_NOT_ENTITLED` → FeatureNotEntitled; both
-│                       messages point at `get_account_usage`; no error text talks about pricing)
+│                       (402/429 → QuotaExceeded, 403 `FEATURE_NOT_ENTITLED` → FeatureNotEntitled; the
+│                       quota message points at `get_account_usage` unless the limit is 0, the other only names
+│                       the function; no error text talks about pricing)
 ├── http_auth.rs     — http mode's auth edge: bearer extraction/validation, the CURRENT_BEARER_TOKEN
 │                       task-local, and SessionTokens (binds each MCP session to the token that
 │                       opened it — rmcp authorizes later requests on the session id alone)

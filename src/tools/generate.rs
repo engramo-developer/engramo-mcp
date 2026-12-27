@@ -226,6 +226,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_generate_card_never_sends_youtube_status() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/cards"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(card_dto_json()))
+            .mount(&server)
+            .await;
+        let params: GenerateCardParams = serde_json::from_value(json!({
+            "catalog_id": null,
+            "face": {"text": "a", "youtubeStatus": "ok"},
+            "back": {"text": "b"}
+        }))
+        .unwrap();
+        let result = make_server(&server.uri())
+            .generate_card(Parameters(params))
+            .await
+            .unwrap();
+        assert!(!result.is_error.unwrap_or(false), "{result:?}");
+        let body = card_request_body(&server).await;
+        assert!(body["face"].get("youtubeStatus").is_none(), "{body}");
+    }
+
+    #[tokio::test]
     async fn test_generate_card_strips_tab_from_plain_text() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
