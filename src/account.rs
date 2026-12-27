@@ -141,20 +141,21 @@ impl Counts {
     }
 }
 
-impl From<UsageEntryDto> for UsageView {
-    fn from(e: UsageEntryDto) -> Self {
+impl UsageView {
+    /// `None` for a type this build has no label for: a raw key is never shown.
+    fn from_entry(e: UsageEntryDto) -> Option<Self> {
         let sub = |used: Option<i64>, limit: Option<i64>, resets_at: Option<String>| {
             limit.map(|limit| SubWindow {
                 counts: Counts::new(used.unwrap_or(0), limit),
                 resets_at,
             })
         };
-        let label = match (e.resource_type.as_str(), resource_label(&e.resource_type)) {
-            ("cards_per_catalog", _) => "Cards in your fullest catalog".to_string(),
-            (_, Some(label)) => label.to_string(),
-            (raw, None) => raw.to_string(),
-        };
-        Self {
+        let label = match e.resource_type.as_str() {
+            "cards_per_catalog" => "Cards in your fullest catalog",
+            other => resource_label(other)?,
+        }
+        .to_string();
+        Some(Self {
             label,
             window: e.window,
             counts: Counts::new(e.used, e.limit),
@@ -163,7 +164,7 @@ impl From<UsageEntryDto> for UsageView {
             hourly: sub(e.used_hourly, e.limit_hourly, e.resets_at_hourly),
             catalog_id: e.scope_id,
             resource: e.resource_type,
-        }
+        })
     }
 }
 
@@ -184,9 +185,8 @@ pub async fn account_usage(
             .into_iter()
             .filter(|e| e.limit != 0 || e.used != 0)
             .filter(|e| !HIDDEN_RESOURCES.contains(&e.resource_type.as_str()))
-            .filter(|e| resource_label(&e.resource_type).is_some())
             .filter(|e| paid_ai_enabled || !PAID_AI_RESOURCES.contains(&e.resource_type.as_str()))
-            .map(Into::into)
+            .filter_map(UsageView::from_entry)
             .collect(),
     })
 }
@@ -432,7 +432,7 @@ mod tests {
             "limit_daily": 5, "resets_at_daily": "2026-10-27T00:00:00Z"
         }))
         .unwrap();
-        let v = serde_json::to_value(UsageView::from(e)).unwrap();
+        let v = serde_json::to_value(UsageView::from_entry(e).unwrap()).unwrap();
         assert_eq!(v["daily"]["used"], 0);
         assert_eq!(v["daily"]["remaining"], 5);
         assert!(v.get("hourly").is_none() && v.get("catalogId").is_none());

@@ -2606,6 +2606,10 @@ mod tests {
                 desc.contains(&needle),
                 "{name} description out of sync with MAX_BATCH_CARDS"
             );
+            assert!(
+                desc.contains("cards-per-catalog limit can be lower: get_account_usage shows it"),
+                "{name}: {desc}"
+            );
         }
     }
 

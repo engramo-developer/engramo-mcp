@@ -359,8 +359,8 @@ impl ApiError {
 
 /// Text of [`ApiError::QuotaExceeded`]: names the limit, its window and reset time (UTC),
 /// separates "this batch is too big" from "you're at the limit" and "not available", and
-/// ends by pointing at `get_account_usage` — except for a limit of 0, which that view leaves
-/// out. Keeps the `Quota exceeded:` prefix callers and tests match on.
+/// ends by pointing at `get_account_usage` — except for a limit of 0 or a type without a
+/// label, which that view leaves out. Keeps the `Quota exceeded:` prefix callers and tests match on.
 fn quota_message(
     resource_type: &str,
     used: Option<i64>,
@@ -422,7 +422,8 @@ fn quota_message(
         }
         _ => msg.push_str(" limit reached (limit details unavailable)."),
     }
-    if limit != Some(0) {
+    // The account view leaves out a limit of 0 and types without a label.
+    if limit != Some(0) && resource_label(resource_type).is_some() {
         msg.push_str(" Call get_account_usage to see your limits and usage.");
     }
     msg
@@ -1214,7 +1215,8 @@ mod tests {
             "{m}"
         );
         assert!(!m.contains("0/0") && !m.contains("0 of 0"), "{m}");
-        assert!(m.ends_with("see your limits and usage."), "{m}");
+        // A type without a label is not in the account view, so nothing points there.
+        assert!(!m.contains("get_account_usage"), "{m}");
         // An old body with used/limit but no window: no reset sentence, still clear.
         let m = quota("future_thing", Some(3), Some(3), None, None);
         assert!(
@@ -1222,6 +1224,7 @@ mod tests {
             "{m}"
         );
         assert!(!m.contains("resets"), "{m}");
+        assert!(!m.contains("get_account_usage"), "{m}");
     }
 
     #[test]
