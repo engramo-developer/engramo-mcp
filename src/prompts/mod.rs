@@ -368,29 +368,29 @@ fn create_youtube_deck(
          \n\
          1. **Captions.** If you can watch this YouTube video yourself, write SRT captions for it \
             following these rules: they must match the AUDIO exactly and timing accuracy matters \
-            most (they will be cut into clips). (a) Transcribe exactly what is sung/spoken, word for \
+            most (they will be cut into clips). (a) Transcribe exactly what is said, word for \
             word, in the video's language, with correct spelling, accents and punctuation; do not \
             translate, summarise or correct. (b) One cue = one short line or phrase (about 2-6 \
             seconds, max 10 words), split at natural pauses, never mid-word. (c) Cue start = when the \
-            first word becomes audible; cue end = when the last word finishes (including a held final \
-            note), not when the next line begins. (d) Cues never overlap; leave gaps for silence or \
+            first word becomes audible; cue end = when the last word finishes, \
+            not when the next line begins. (d) Cues never overlap; leave gaps for silence or \
             instrumental parts. (e) No cues for instrumental parts, applause, audience talk or sound \
             tags like [Music]. (f) Millisecond precision `HH:MM:SS,mmm --> HH:MM:SS,mmm`; re-listen to \
             any line you are unsure about. (g) Cover the whole video, start to end. \
-            If you cannot or will not transcribe this video (e.g. you refuse song lyrics) or you \
+            If you cannot or will not transcribe this video, or you \
             are unsure of the timing, or you cannot watch it, ask the user to paste captions (SRT, VTT, or text copied from YouTube's \
             'Show transcript' panel). Never invent captions or times.\n\
          2. **Parse.** Call `parse_youtube_captions` with the video and the captions (pass \
             `from`/`to` if the user named a range). Clip times come only from this tool: never estimate, invent, round or shift \
             times. Every start/end you show or send must be copied from a clip. To join adjacent \
-            clips (a full sung line or phrase), use the first clip's startMs and the last clip's \
+            clips (a full line or phrase), use the first clip's startMs and the last clip's \
             endMs and join their texts; a joined clip must stay within 30 s (30000 ms), so if it would be longer keep the clips separate. For bigger pieces re-run the parse with `split: \"sentence\"`, \
             for smaller `split: \"line\"`. A clip cannot be split below caption resolution: if the \
             user wants a smaller piece, say so and offer the nearest clips.\n\
          3. **Select (always, before translating).** Show the clips as `#index  m:ss-m:ss  text`; \
             for long lists, page them or group by minute. After joining, show the joined times exactly as \
             computed from the tool's values. Leave out clips that are only music, applause or \
-            silence; for songs make one card per sung line (join caption fragments into the sung \
+            silence; make one card per line or phrase (join caption fragments into the full \
             line). Ask which to keep: \"all\", numbers or \
             ranges (\"1-12, 20, 31-40\"), a time range, or a wish (then propose a selection and \
             let the user confirm). Only the selected clips go forward.\n\
@@ -411,11 +411,11 @@ fn create_youtube_deck(
          \n\
          Rules: (a) For a joined clip, `text` is the joined caption text of exactly those clips (only \
          obvious recognition errors fixed, same words in the same order): never substitute the \
-         official/textbook lyrics or drop words the clip plays. (b) Always use \
+         official/textbook wording or drop words the clip plays. (b) Always use \
          `generate_youtube_catalog` for YouTube decks; never fall back to generate_catalog_with_cards. \
          If a call fails, fix the named field and retry. (c) Auto-captions break lines mid-phrase, so \
          joined clips can only follow clip boundaries: offer per-line or per-phrase cards, not whole \
-         verses/stanzas, and say so if the user asks for verses.\n\
+         paragraphs, and say so if the user asks for bigger pieces.\n\
          \n\
          No paid AI is used anywhere in this flow: you do the captions (if you can watch the video), \
          translation and dictionary yourself."
@@ -910,15 +910,23 @@ mod tests {
             "fix obvious speech-recognition errors",
             "never change times when editing text",
             "only music, applause or silence",
-            "one card per sung line",
+            "one card per line or phrase",
             "30000 ms",
             "never fall back to generate_catalog_with_cards",
             "textbook",
             "fix the named field and retry",
-            "not whole verses/stanzas",
+            "not whole paragraphs",
             "cannot or will not transcribe this video",
         ] {
             assert!(text.contains(anchor), "missing {anchor}: {text}");
+        }
+    }
+
+    #[test]
+    fn test_create_youtube_deck_has_no_song_hints() {
+        let text = youtube_deck_text(&[("video", "dQw4w9WgXcQ")]).to_lowercase();
+        for word in ["song", "lyric", "sung"] {
+            assert!(!text.contains(word), "unexpected {word}: {text}");
         }
     }
 
