@@ -56,7 +56,7 @@ pub struct CreateLearningPathParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ActivateLearningPathParams {
-    #[schemars(description = "UUID of the learning path to activate")]
+    #[schemars(description = "UUID of the learning path")]
     pub path_id: String,
 }
 
